@@ -61,7 +61,15 @@ import {
   saveLgpdConsent,
 } from "@/domain/lgpdCompliance";
 import { validateAndSanitizeMeetingInput } from "@/domain/securityGuard";
-import { getApiEndpoint } from "@/config/apiClient";
+import {
+  claimRoomHostToken,
+  getApiEndpoint,
+  getLocalOwnerHash,
+  getRoomHostToken,
+  saveRoomHostToken,
+} from "@/config/apiClient";
+import { useMediaDevicesCatalog } from "@/hooks/useMediaDevicesCatalog";
+import { DeviceSelectorModal } from "../room/DeviceSelectorModal";
 import { FreetingEmptyIllustration } from "./FreetingEmptyIllustration";
 import { MeetingRoomView } from "../room/MeetingRoomView";
 
@@ -73,6 +81,14 @@ export type HomeThemeMode = "light" | "dark" | "high-contrast";
 
 export function FreetingHomeDashboard() {
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const {
+    microphones,
+    cameras,
+    speakers,
+    selectedDevices,
+    updateSelectedDevice,
+    refreshDevices,
+  } = useMediaDevicesCatalog();
   const [isRoomCreator, setIsRoomCreator] = useState<boolean>(false);
 
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
@@ -235,7 +251,9 @@ export function FreetingHomeDashboard() {
     }
 
     try {
+      const ownerHash = getLocalOwnerHash();
       const res = await fetch(getApiEndpoint("/api/meetings"), {
+        headers: { "X-Owner-Hash": ownerHash },
         cache: "no-store",
       });
       if (res.ok) {
@@ -290,12 +308,14 @@ export function FreetingHomeDashboard() {
     for (const rec of recordings) {
       await deleteRecordingFromVault(rec.sessionId);
     }
+    const ownerHash = getLocalOwnerHash();
     for (const mtg of meetings) {
       try {
         await fetch(
           `${getApiEndpoint("/api/meetings")}?id=${encodeURIComponent(mtg.id)}`,
           {
             method: "DELETE",
+            headers: { "X-Owner-Hash": ownerHash },
           },
         );
       } catch {
@@ -326,11 +346,20 @@ export function FreetingHomeDashboard() {
     }
     if (createdItem) {
       try {
-        await fetch(getApiEndpoint("/api/meetings"), {
+        const res = await fetch(getApiEndpoint("/api/meetings"), {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Owner-Hash": getLocalOwnerHash(),
+          },
           body: JSON.stringify(createdItem),
         });
+        if (res.ok) {
+          const data = (await res.json()) as { hostToken?: string };
+          if (data.hostToken) {
+            saveRoomHostToken(createdItem.roomCode, data.hostToken);
+          }
+        }
       } catch {
         // Offline fallback
       }
@@ -345,6 +374,7 @@ export function FreetingHomeDashboard() {
     e?.preventDefault();
     if (!joinInput.trim()) {
       const instantCode = generateRoomCode();
+      void claimRoomHostToken(instantCode);
       announce(`Iniciando reunião na sala ${instantCode}`);
       enterRoom(instantCode, true);
       return;
@@ -359,7 +389,7 @@ export function FreetingHomeDashboard() {
     }
     setJoinError(null);
     announce(`Preparando para entrar na sala ${extracted}`);
-    enterRoom(extracted, false);
+    enterRoom(extracted, Boolean(getRoomHostToken(extracted)));
   };
 
   const handlePasteCode = async () => {
@@ -377,12 +407,14 @@ export function FreetingHomeDashboard() {
 
   const handleStartInstantMeeting = () => {
     const code = generateRoomCode();
+    void claimRoomHostToken(code);
     announce(`Iniciando reunião instantânea ${code}`);
     enterRoom(code, true);
   };
 
   const handleCreateMeetingForLater = () => {
     const code = generateRoomCode();
+    void claimRoomHostToken(code);
     setLaterRoomCode(code);
     setCopiedCode(false);
     announce(`Link criado para reunião: ${code}`);
@@ -424,6 +456,7 @@ export function FreetingHomeDashboard() {
         `${getApiEndpoint("/api/meetings")}?id=${encodeURIComponent(id)}`,
         {
           method: "DELETE",
+          headers: { "X-Owner-Hash": getLocalOwnerHash() },
         },
       );
     } catch {
@@ -1042,7 +1075,12 @@ export function FreetingHomeDashboard() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => enterRoom(mtg.roomCode, false)}
+                            onClick={() =>
+                              enterRoom(
+                                mtg.roomCode,
+                                Boolean(getRoomHostToken(mtg.roomCode)),
+                              )
+                            }
                             className={`flex-1 sm:flex-none h-10 px-5 rounded-xl text-xs sm:text-sm cursor-pointer ${primaryActionClass}`}
                           >
                             Participar
@@ -1625,65 +1663,18 @@ export function FreetingHomeDashboard() {
         </div>
       )}
 
-      {showSettingsModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
-        >
-          <div
-            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold flex items-center gap-2">
-                <Settings className="w-5 h-5 text-[#0D9488]" />
-                <span>Configurações</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                aria-label="Fechar configurações"
-                className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${subtleBoxClass}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-2.5 text-sm">
-              <div
-                className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}
-              >
-                <Mic className="w-5 h-5 text-[#0D9488]" />
-                <div>
-                  <div className="font-semibold">Microfone</div>
-                  <div className={`text-xs ${mutedClass}`}>
-                    Padrão do sistema (ajustável na sala)
-                  </div>
-                </div>
-              </div>
-              <div
-                className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}
-              >
-                <Camera className="w-5 h-5 text-[#0D9488]" />
-                <div>
-                  <div className="font-semibold">Vídeo</div>
-                  <div className={`text-xs ${mutedClass}`}>
-                    Alta definição adaptativa
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                className={`w-full sm:w-auto h-11 px-6 rounded-xl text-sm cursor-pointer ${primaryActionClass}`}
-              >
-                Concluído
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeviceSelectorModal
+        open={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        microphones={microphones}
+        cameras={cameras}
+        speakers={speakers}
+        selectedDevices={selectedDevices}
+        onChangeDevice={updateSelectedDevice}
+        onRefreshDevices={refreshDevices}
+        isDark={isDark}
+        isHC={isHC}
+      />
     </div>
   );
 }

@@ -1,22 +1,22 @@
-name: FREETING CI (Homologation & Production)
+name: CI Frontend (app-freeting)
 
 on:
   push:
-    branches: ["homo", "main"]
+    branches: [main, homo]
   pull_request:
-    branches: ["main"]
+    branches: [main, homo]
 
 jobs:
-  verify:
+  build-and-typecheck:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node 22
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.14.0"
           cache: "npm"
 
       - name: Install dependencies
@@ -25,5 +25,7 @@ jobs:
       - name: TypeScript check
         run: npm run typecheck
 
-      - name: Production Next.js build (Vercel target)
+      - name: Next.js production build
+        env:
+          NEXT_PUBLIC_API_URL: https://api-freeting.onrender.com
         run: npm run build

@@ -1,14 +1,22 @@
 {
+  "id": "/",
   "name": "FREETING",
   "short_name": "FREETING",
   "description": "Reuniões, chamadas P2P e gravações sem limite de tempo.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0D1016",
   "theme_color": "#0D9488",
   "lang": "pt-BR",
   "icons": [
+    {
+      "src": "/pwa-icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
     {
       "src": "/freeting-logo.svg",
       "sizes": "any",

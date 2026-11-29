@@ -1,5 +1,6 @@
 import {
   getApiEndpoint,
+  getRoomHostToken,
   getSignalingWebSocketUrl,
 } from "@/config/apiClient";
 import {
@@ -33,6 +34,17 @@ export interface RoomChatMessage {
   isPinned?: boolean;
 }
 
+export interface SharedRoomFile {
+  id: string;
+  senderId: string;
+  senderName: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  timestamp: string;
+  blobUrl: string;
+}
+
 export interface RoomCaptionEntry {
   id: string;
   speakerName: string;
@@ -47,6 +59,8 @@ export interface FloatingReaction {
   leftPercent: number;
 }
 
+export type WaitingParticipantMeta = Omit<RoomParticipant, "stream" | "isLocal">;
+
 export type RoomSignalPayload =
   | {
       type: "PEER_ANNOUNCE";
@@ -57,6 +71,7 @@ export type RoomSignalPayload =
       type: "ROSTER_SYNC";
       participants: Array<Omit<RoomParticipant, "stream" | "isLocal">>;
       roomLocked?: boolean;
+      waitingRoomEnabled?: boolean;
     }
   | {
       type: "PEER_STATE_UPDATE";
@@ -76,6 +91,28 @@ export type RoomSignalPayload =
   | {
       type: "ROOM_LOCKED_REJECT";
       reason: string;
+    }
+  | {
+      type: "WAITING_ROOM_STATE";
+      enabled: boolean;
+    }
+  | {
+      type: "WAITING_ROOM_HOLD";
+      waitingRoomEnabled: boolean;
+    }
+  | {
+      type: "WAITING_ROOM_REJECTED";
+      reason: string;
+    }
+  | {
+      type: "WAITING_LIST_SYNC";
+      waitingList: WaitingParticipantMeta[];
+      waitingRoomEnabled: boolean;
+    }
+  | {
+      type: "HOST_ADMIT_PEER";
+      targetParticipantId: string;
+      admit: boolean;
     }
   | {
       type: "HOST_MUTE_ALL";
@@ -112,13 +149,11 @@ const AVATAR_COLORS = [
   "#334155",
 ];
 
-function buildNeutralIceServers(): RTCIceServer[] {
-  const customTurn = (process.env.NEXT_PUBLIC_TURN_URL || "").trim();
-  const customUser = (process.env.NEXT_PUBLIC_TURN_USER || "").trim();
-  const customPass = (process.env.NEXT_PUBLIC_TURN_PASS || "").trim();
+const MAX_SHARED_FILE_BYTES = 25 * 1024 * 1024; // 25 MB limite seguro P2P
+const FILE_CHUNK_RAW_BYTES = 12 * 1024; // 12 KB binários (~16 KB base64 por pacote DataChannel)
 
-  const servers: RTCIceServer[] = [
-    // STUN padrão aberto RFC 5389 (Cloudflare Anycast — zero servidores do Google)
+function buildFallbackIceServers(): RTCIceServer[] {
+  return [
     { urls: "stun:stun.cloudflare.com:3478" },
     {
       urls: [
@@ -130,19 +165,44 @@ function buildNeutralIceServers(): RTCIceServer[] {
       credential: "openrelayproject",
     },
   ];
-
-  if (customTurn) {
-    servers.unshift({
-      urls: customTurn,
-      ...(customUser ? { username: customUser } : {}),
-      ...(customPass ? { credential: customPass } : {}),
-    });
-  }
-
-  return servers;
 }
 
-const RTC_ICE_SERVERS: RTCIceServer[] = buildNeutralIceServers();
+let cachedDynamicIce: { servers: RTCIceServer[]; expiresAtMs: number } | null =
+  null;
+
+async function fetchDynamicIceServers(): Promise<RTCIceServer[]> {
+  if (cachedDynamicIce && Date.now() < cachedDynamicIce.expiresAtMs) {
+    return cachedDynamicIce.servers;
+  }
+  try {
+    const res = await fetch(getApiEndpoint("/api/rtc/ice"), {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        iceServers?: RTCIceServer[];
+        ttlSeconds?: number;
+      };
+      if (
+        data.ok &&
+        Array.isArray(data.iceServers) &&
+        data.iceServers.length > 0
+      ) {
+        const ttlMs = Math.max(60, (data.ttlSeconds || 3600) - 300) * 1000;
+        cachedDynamicIce = {
+          servers: data.iceServers,
+          expiresAtMs: Date.now() + ttlMs,
+        };
+        return data.iceServers;
+      }
+    }
+  } catch {
+    // Fallback local
+  }
+  return buildFallbackIceServers();
+}
 
 export function pickAvatarColor(seed: string): string {
   let hash = 0;
@@ -152,13 +212,41 @@ export function pickAvatarColor(seed: string): string {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+interface IncomingFileAssembly {
+  id: string;
+  senderId: string;
+  senderName: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  totalChunks: number;
+  receivedChunks: Map<number, Uint8Array>;
+  timestamp: string;
+}
+
 /**
- * Motor WebRTC P2P Nativo W3C (100% Próprio — Zero PeerJS / Zero APIs do Google):
- * 1. Sinalização própria via `api-freeting` (WebSocket `/ws` com fallback automático HTTP `/api/signaling/*`)
- *    + `BroadcastChannel` local para abas no mesmo dispositivo.
- * 2. Conexão de mídia direta entre navegadores (`RTCPeerConnection` criptografado com DTLS-SRTP).
- * 3. Stream bidirecional persistente `[audio, video]` + troca instantânea de faixas com `RTCRtpTransceiver.sender.replaceTrack()`.
- * 4. Buffer de candidatos ICE prematuros (`pendingIceByPeer`) + negociação livre de colisão (`Perfect Negotiation`).
+ * Motor WebRTC P2P Nativo W3C (100% Próprio):
+ * - Sinalização própria (`api-freeting` `/ws` + HTTP fallback) com Token HMAC de Organizador e Sala de Espera.
+ * - Credenciais ICE/TURN efêmeras buscadas em `/api/rtc/ice`.
+ * - `RTCDataChannel` negociado (`id: 0`) para Chat P2P instantâneo e transferência direta de arquivos até 25 MB.
+ * - Simulcast / QoS adaptativo por visibilidade e tamanho da sala.
  */
 export class FreetingWebRtcRoomEngine {
   private roomCode: string;
@@ -170,24 +258,26 @@ export class FreetingWebRtcRoomEngine {
     Omit<RoomParticipant, "stream" | "isLocal">
   >();
   private roomLocked = false;
+  private waitingRoomEnabled = false;
   private ipRelayPrivacyMode = false;
-  private signalRateLimiter = new SlidingWindowRateLimiter(80, 2000);
+  private activeIceServers: RTCIceServer[] = buildFallbackIceServers();
+  private visiblePeerIds: Set<string> | null = null;
+  private signalRateLimiter = new SlidingWindowRateLimiter(120, 2000);
 
-  // Transporte 1: Servidor Próprio `api-freeting` (WebSocket /ws ou Fallback HTTP /api/signaling)
   private signalingSocket: WebSocket | null = null;
   private signalingMode: "ws" | "http" | "local-only" = "local-only";
   private httpPollTimer: ReturnType<typeof setInterval> | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Transporte 2: BroadcastChannel (Abas no mesmo navegador / desenvolvimento offline)
   private channel: BroadcastChannel | null = null;
 
-  // Conexões P2P W3C RTCPeerConnection diretas por participante remoto
   private peerConnections = new Map<string, RTCPeerConnection>();
+  private dataChannels = new Map<string, RTCDataChannel>();
   private pendingIceByPeer = new Map<string, RTCIceCandidateInit[]>();
   private makingOfferForPeer = new Set<string>();
+  private seenChatIds = new Set<string>();
+  private incomingFiles = new Map<string, IncomingFileAssembly>();
 
-  // Faixas locais e geradores silenciosos/pretos de fallback para manter m-lines simétricas
   private localStream: MediaStream | null = null;
   private dummyAudioCtx: AudioContext | null = null;
   private dummyAudioOsc: OscillatorNode | null = null;
@@ -198,6 +288,7 @@ export class FreetingWebRtcRoomEngine {
   private onSignalCallback: (payload: RoomSignalPayload) => void;
   private onRemoteStreamCallback: (peerId: string, stream: MediaStream) => void;
   private onRoleResolvedCallback?: (role: "HOST" | "PARTICIPANT") => void;
+  private onFileReceivedCallback?: (file: SharedRoomFile) => void;
 
   constructor(options: {
     roomCode: string;
@@ -205,12 +296,14 @@ export class FreetingWebRtcRoomEngine {
     onSignal: (payload: RoomSignalPayload) => void;
     onRemoteStream: (peerId: string, stream: MediaStream) => void;
     onRoleResolved?: (role: "HOST" | "PARTICIPANT") => void;
+    onFileReceived?: (file: SharedRoomFile) => void;
   }) {
     this.roomCode = options.roomCode;
     this.localId = options.localId;
     this.onSignalCallback = options.onSignal;
     this.onRemoteStreamCallback = options.onRemoteStream;
     this.onRoleResolvedCallback = options.onRoleResolved;
+    this.onFileReceivedCallback = options.onFileReceived;
   }
 
   private ensureFallbackTracks(): void {
@@ -294,10 +387,6 @@ export class FreetingWebRtcRoomEngine {
     return composite;
   }
 
-  /**
-   * Regra determinística anti-colisão: apenas o par cujo `id` é lexicograficamente menor
-   * dispara a Oferta SDP inicial (`createOffer`), evitando colisão simultânea.
-   */
   private isDeterministicOfferInitiator(remotePeerId: string): boolean {
     return this.localId < remotePeerId;
   }
@@ -316,7 +405,16 @@ export class FreetingWebRtcRoomEngine {
 
     this.ensureFallbackTracks();
     this.initBroadcastChannel();
-    this.initSelfOwnedSignaling(preferHostRole);
+
+    fetchDynamicIceServers()
+      .then((servers) => {
+        this.activeIceServers = servers;
+      })
+      .finally(() => {
+        if (!this.isDisconnecting) {
+          this.initSelfOwnedSignaling(preferHostRole);
+        }
+      });
   }
 
   private initBroadcastChannel(): void {
@@ -325,7 +423,6 @@ export class FreetingWebRtcRoomEngine {
     this.channel = new BroadcastChannel(`freeting_room_${this.roomCode}`);
     this.channel.onmessage = async (event: MessageEvent<unknown>) => {
       if (this.isDisconnecting) return;
-      // Quando conectado ao servidor `api-freeting`, ele já coordena todos os peers
       if (this.signalingMode === "ws" || this.signalingMode === "http") return;
 
       const sanitized = this.sanitizeIncomingSignal(event.data);
@@ -342,10 +439,69 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
-  /**
-   * Conecta ao servidor próprio `api-freeting` via WebSocket `/ws`.
-   * Caso WebSocket esteja bloqueado na rede, faz fallback transparente para HTTP `/api/signaling/*`.
-   */
+  private processServerJoinAck(parsed: Record<string, unknown>): void {
+    const resolvedRole: "HOST" | "PARTICIPANT" =
+      parsed.role === "HOST" ? "HOST" : "PARTICIPANT";
+    if (this.localParticipantMeta) {
+      this.localParticipantMeta = {
+        ...this.localParticipantMeta,
+        role: resolvedRole,
+      };
+      this.knownRoster.set(this.localId, this.localParticipantMeta);
+      this.onRoleResolvedCallback?.(resolvedRole);
+    }
+
+    const lockedVal =
+      typeof parsed.roomLocked === "boolean"
+        ? parsed.roomLocked
+        : typeof parsed.locked === "boolean"
+          ? parsed.locked
+          : undefined;
+    if (typeof lockedVal === "boolean") {
+      this.roomLocked = lockedVal;
+      this.onSignalCallback({
+        type: "ROOM_LOCK_STATE",
+        locked: lockedVal,
+      });
+    }
+
+    if (typeof parsed.waitingRoomEnabled === "boolean") {
+      this.waitingRoomEnabled = parsed.waitingRoomEnabled;
+      this.onSignalCallback({
+        type: "WAITING_ROOM_STATE",
+        enabled: parsed.waitingRoomEnabled,
+      });
+    }
+
+    if (Array.isArray(parsed.waitingList)) {
+      const cleanWaiting = this.sanitizeParticipantArray(parsed.waitingList);
+      this.onSignalCallback({
+        type: "WAITING_LIST_SYNC",
+        waitingList: cleanWaiting,
+        waitingRoomEnabled: this.waitingRoomEnabled,
+      });
+    }
+
+    // Caso estivesse aguardando na Sala de Espera, notifica liberação
+    this.onSignalCallback({
+      type: "WAITING_ROOM_HOLD",
+      waitingRoomEnabled: false,
+    });
+
+    if (Array.isArray(parsed.participants)) {
+      for (const rawPeer of parsed.participants) {
+        const wrapped = this.sanitizeIncomingSignal({
+          type: "PEER_ANNOUNCE",
+          participant: rawPeer,
+          isReply: true,
+        });
+        if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
+          void this.registerRemoteParticipantAndNegotiate(wrapped.participant);
+        }
+      }
+    }
+  }
+
   private initSelfOwnedSignaling(preferHostRole: boolean): void {
     if (typeof window === "undefined") return;
 
@@ -361,9 +517,9 @@ export class FreetingWebRtcRoomEngine {
           } catch {
             // ignore
           }
-          this.initHttpSignalingFallback(preferHostRole);
+          void this.initHttpSignalingFallback(preferHostRole);
         }
-      }, 3500);
+      }, 4000);
 
       ws.onopen = () => {
         if (this.isDisconnecting) {
@@ -382,6 +538,7 @@ export class FreetingWebRtcRoomEngine {
             action: "JOIN_ROOM",
             roomCode: this.roomCode,
             preferHost: preferHostRole,
+            hostToken: getRoomHostToken(this.roomCode),
             participant: this.localParticipantMeta,
           })
         );
@@ -394,37 +551,25 @@ export class FreetingWebRtcRoomEngine {
           if (!isPrototypeSafeObject(parsed)) return;
 
           if (parsed.type === "JOIN_ACK") {
-            const resolvedRole: "HOST" | "PARTICIPANT" =
-              parsed.role === "HOST" ? "HOST" : "PARTICIPANT";
-            if (this.localParticipantMeta) {
-              this.localParticipantMeta = {
-                ...this.localParticipantMeta,
-                role: resolvedRole,
-              };
-              this.knownRoster.set(this.localId, this.localParticipantMeta);
-              this.onRoleResolvedCallback?.(resolvedRole);
-            }
-            if (typeof parsed.roomLocked === "boolean") {
-              this.roomLocked = parsed.roomLocked;
-              this.onSignalCallback({
-                type: "ROOM_LOCK_STATE",
-                locked: parsed.roomLocked,
-              });
-            }
-            if (Array.isArray(parsed.participants)) {
-              for (const rawPeer of parsed.participants) {
-                const wrapped = this.sanitizeIncomingSignal({
-                  type: "PEER_ANNOUNCE",
-                  participant: rawPeer,
-                  isReply: true,
-                });
-                if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
-                  await this.registerRemoteParticipantAndNegotiate(
-                    wrapped.participant
-                  );
-                }
-              }
-            }
+            this.processServerJoinAck(parsed);
+            return;
+          }
+
+          if (parsed.type === "WAITING_ROOM_HOLD") {
+            this.onSignalCallback({
+              type: "WAITING_ROOM_HOLD",
+              waitingRoomEnabled: true,
+            });
+            return;
+          }
+
+          if (parsed.type === "WAITING_ROOM_REJECTED") {
+            this.onSignalCallback({
+              type: "WAITING_ROOM_REJECTED",
+              reason:
+                sanitizeSafeText(parsed.reason, 180) ||
+                "Sua entrada foi recusada pelo organizador.",
+            });
             return;
           }
 
@@ -440,7 +585,7 @@ export class FreetingWebRtcRoomEngine {
       ws.onerror = () => {
         if (!opened && !this.isDisconnecting) {
           clearTimeout(fallbackTimeout);
-          this.initHttpSignalingFallback(preferHostRole);
+          void this.initHttpSignalingFallback(preferHostRole);
         }
       };
 
@@ -458,7 +603,7 @@ export class FreetingWebRtcRoomEngine {
         }
       };
     } catch {
-      this.initHttpSignalingFallback(preferHostRole);
+      void this.initHttpSignalingFallback(preferHostRole);
     }
   }
 
@@ -472,6 +617,7 @@ export class FreetingWebRtcRoomEngine {
         body: JSON.stringify({
           roomCode: this.roomCode,
           preferHost: preferHostRole,
+          hostToken: getRoomHostToken(this.roomCode),
           participant: this.localParticipantMeta,
         }),
       });
@@ -488,30 +634,13 @@ export class FreetingWebRtcRoomEngine {
       }
 
       this.signalingMode = "http";
-      const resolvedRole: "HOST" | "PARTICIPANT" =
-        data.role === "HOST" ? "HOST" : "PARTICIPANT";
-      if (this.localParticipantMeta) {
-        this.localParticipantMeta = {
-          ...this.localParticipantMeta,
-          role: resolvedRole,
-        };
-        this.knownRoster.set(this.localId, this.localParticipantMeta);
-        this.onRoleResolvedCallback?.(resolvedRole);
-      }
-
-      if (Array.isArray(data.participants)) {
-        for (const rawPeer of data.participants) {
-          const wrapped = this.sanitizeIncomingSignal({
-            type: "PEER_ANNOUNCE",
-            participant: rawPeer,
-            isReply: true,
-          });
-          if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
-            await this.registerRemoteParticipantAndNegotiate(
-              wrapped.participant
-            );
-          }
-        }
+      if (data.status === "WAITING_APPROVAL") {
+        this.onSignalCallback({
+          type: "WAITING_ROOM_HOLD",
+          waitingRoomEnabled: true,
+        });
+      } else {
+        this.processServerJoinAck(data);
       }
 
       this.stopHttpPolling();
@@ -528,6 +657,22 @@ export class FreetingWebRtcRoomEngine {
           const pollJson = await pollRes.json();
           if (Array.isArray(pollJson.messages)) {
             for (const msg of pollJson.messages) {
+              if (isPrototypeSafeObject(msg) && msg.type === "JOIN_ACK") {
+                this.processServerJoinAck(msg);
+                continue;
+              }
+              if (
+                isPrototypeSafeObject(msg) &&
+                msg.type === "WAITING_ROOM_REJECTED"
+              ) {
+                this.onSignalCallback({
+                  type: "WAITING_ROOM_REJECTED",
+                  reason:
+                    sanitizeSafeText(msg.reason, 180) ||
+                    "Sua entrada foi recusada pelo organizador.",
+                });
+                continue;
+              }
               const sanitized = this.sanitizeIncomingSignal(msg);
               if (sanitized) {
                 await this.handleIncomingSignal(sanitized);
@@ -539,7 +684,6 @@ export class FreetingWebRtcRoomEngine {
         }
       }, 900);
     } catch {
-      // Caso o Render esteja acordando (cold start), mantém BroadcastChannel ativo e re-tenta em 4s
       this.signalingMode = "local-only";
       if (!this.isDisconnecting) {
         if (this.wsReconnectTimer) clearTimeout(this.wsReconnectTimer);
@@ -599,6 +743,241 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
+  private setupPeerDataChannel(remotePeerId: string, pc: RTCPeerConnection): void {
+    try {
+      const dc = pc.createDataChannel("freeting-data", {
+        negotiated: true,
+        id: 0,
+        ordered: true,
+      });
+      dc.bufferedAmountLowThreshold = 65_536;
+
+      dc.onmessage = (ev) => {
+        if (this.isDisconnecting || typeof ev.data !== "string") return;
+        this.handleDataChannelPacket(remotePeerId, ev.data);
+      };
+
+      dc.onclose = () => {
+        if (this.dataChannels.get(remotePeerId) === dc) {
+          this.dataChannels.delete(remotePeerId);
+        }
+      };
+
+      this.dataChannels.set(remotePeerId, dc);
+    } catch {
+      // Alguns ambientes restritos podem não suportar DataChannel negociado
+    }
+  }
+
+  private handleDataChannelPacket(fromPeerId: string, rawJson: string): void {
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      if (!isPrototypeSafeObject(parsed) || typeof parsed.kind !== "string") {
+        return;
+      }
+
+      if (parsed.kind === "P2P_CHAT") {
+        const wrapped = this.sanitizeIncomingSignal({
+          type: "CHAT_MESSAGE",
+          message: parsed.message,
+        });
+        if (wrapped && wrapped.type === "CHAT_MESSAGE") {
+          if (this.seenChatIds.has(wrapped.message.id)) return;
+          this.seenChatIds.add(wrapped.message.id);
+          this.onSignalCallback(wrapped);
+        }
+        return;
+      }
+
+      if (parsed.kind === "FILE_META") {
+        const fileId = sanitizeSafeText(parsed.fileId, 64);
+        const fileName = sanitizeSafeText(parsed.fileName, 140) || "arquivo";
+        const mimeType =
+          sanitizeSafeText(parsed.mimeType, 80) || "application/octet-stream";
+        const sizeBytes = Number(parsed.sizeBytes || 0);
+        const totalChunks = Number(parsed.totalChunks || 0);
+        const senderName =
+          this.knownRoster.get(fromPeerId)?.name ||
+          sanitizeSafeText(parsed.senderName, 60) ||
+          "Participante";
+
+        if (
+          !fileId ||
+          sizeBytes <= 0 ||
+          sizeBytes > MAX_SHARED_FILE_BYTES ||
+          totalChunks <= 0 ||
+          totalChunks > 3000
+        ) {
+          return;
+        }
+
+        this.incomingFiles.set(fileId, {
+          id: fileId,
+          senderId: fromPeerId,
+          senderName,
+          fileName,
+          mimeType,
+          sizeBytes,
+          totalChunks,
+          receivedChunks: new Map(),
+          timestamp:
+            sanitizeSafeText(parsed.timestamp, 16) ||
+            new Date().toLocaleTimeString("pt-BR", {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+        });
+        return;
+      }
+
+      if (parsed.kind === "FILE_CHUNK") {
+        const fileId = sanitizeSafeText(parsed.fileId, 64);
+        const index = Number(parsed.index);
+        const b64 = typeof parsed.data === "string" ? parsed.data : "";
+        const assembly = this.incomingFiles.get(fileId);
+        if (
+          !assembly ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= assembly.totalChunks ||
+          !b64
+        ) {
+          return;
+        }
+
+        assembly.receivedChunks.set(index, base64ToUint8(b64));
+
+        if (assembly.receivedChunks.size === assembly.totalChunks) {
+          this.incomingFiles.delete(fileId);
+          const orderedParts: BlobPart[] = [];
+          for (let i = 0; i < assembly.totalChunks; i++) {
+            const part = assembly.receivedChunks.get(i);
+            if (!part) return;
+            orderedParts.push(part.buffer.slice(
+              part.byteOffset,
+              part.byteOffset + part.byteLength
+            ) as ArrayBuffer);
+          }
+          const blob = new Blob(orderedParts, { type: assembly.mimeType });
+          const blobUrl = URL.createObjectURL(blob);
+          this.onFileReceivedCallback?.({
+            id: assembly.id,
+            senderId: assembly.senderId,
+            senderName: assembly.senderName,
+            fileName: assembly.fileName,
+            mimeType: assembly.mimeType,
+            sizeBytes: blob.size || assembly.sizeBytes,
+            timestamp: assembly.timestamp,
+            blobUrl,
+          });
+        }
+      }
+    } catch {
+      // ignore malformed DataChannel packet
+    }
+  }
+
+  /**
+   * Transfere um arquivo (até 25 MB) diretamente de navegador para navegador
+   * via `RTCDataChannel` criptografado (`DTLS`), sem salvar nada em servidor.
+   */
+  public async sendFileToRoom(
+    file: File,
+    senderName: string,
+    onProgress?: (percent: number) => void
+  ): Promise<{ ok: boolean; sharedFile?: SharedRoomFile; error?: string }> {
+    if (file.size <= 0) {
+      return { ok: false, error: "O arquivo selecionado está vazio." };
+    }
+    if (file.size > MAX_SHARED_FILE_BYTES) {
+      return {
+        ok: false,
+        error: "Tamanho máximo permitido para envio P2P é 25 MB.",
+      };
+    }
+
+    const openChannels = Array.from(this.dataChannels.values()).filter(
+      (dc) => dc.readyState === "open"
+    );
+
+    const fileId = `file_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const timestamp = new Date().toLocaleTimeString("pt-BR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    const totalChunks = Math.ceil(buffer.length / FILE_CHUNK_RAW_BYTES);
+
+    const metaPacket = JSON.stringify({
+      kind: "FILE_META",
+      fileId,
+      fileName: file.name.slice(0, 140),
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      totalChunks,
+      senderName,
+      timestamp,
+    });
+
+    for (const dc of openChannels) {
+      try {
+        dc.send(metaPacket);
+      } catch {
+        // ignore closed channel
+      }
+    }
+
+    for (let index = 0; index < totalChunks; index++) {
+      const start = index * FILE_CHUNK_RAW_BYTES;
+      const slice = buffer.subarray(start, start + FILE_CHUNK_RAW_BYTES);
+      const chunkPacket = JSON.stringify({
+        kind: "FILE_CHUNK",
+        fileId,
+        index,
+        data: uint8ToBase64(slice),
+      });
+
+      for (const dc of openChannels) {
+        if (dc.readyState !== "open") continue;
+        if (dc.bufferedAmount > 262_144) {
+          await new Promise<void>((resolve) => {
+            const onLow = () => {
+              dc.removeEventListener("bufferedamountlow", onLow);
+              resolve();
+            };
+            dc.addEventListener("bufferedamountlow", onLow);
+            setTimeout(() => {
+              dc.removeEventListener("bufferedamountlow", onLow);
+              resolve();
+            }, 250);
+          });
+        }
+        try {
+          dc.send(chunkPacket);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (onProgress && (index % 4 === 0 || index === totalChunks - 1)) {
+        onProgress(Math.round(((index + 1) / totalChunks) * 100));
+      }
+    }
+
+    const localShared: SharedRoomFile = {
+      id: fileId,
+      senderId: this.localId,
+      senderName,
+      fileName: file.name,
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      timestamp,
+      blobUrl: URL.createObjectURL(file),
+    };
+
+    return { ok: true, sharedFile: localShared };
+  }
+
   private async registerRemoteParticipantAndNegotiate(
     participant: Omit<RoomParticipant, "stream" | "isLocal">
   ): Promise<void> {
@@ -626,24 +1005,53 @@ export class FreetingWebRtcRoomEngine {
 
     const existing = this.peerConnections.get(remotePeerId);
     if (existing && existing.signalingState !== "closed") {
-      this.syncTracksOnPeerConnection(existing);
+      this.syncTracksOnPeerConnection(existing, remotePeerId);
       return existing;
     }
 
     const pc = new RTCPeerConnection({
-      iceServers: RTC_ICE_SERVERS,
+      iceServers: this.activeIceServers,
       iceCandidatePoolSize: 4,
       ...(this.ipRelayPrivacyMode
         ? { iceTransportPolicy: "relay" as RTCIceTransportPolicy }
         : {}),
     });
     this.peerConnections.set(remotePeerId, pc);
+    this.setupPeerDataChannel(remotePeerId, pc);
 
     const outbound = this.buildUnifiedOutboundStream();
-    outbound.getTracks().forEach((track) => {
-      pc.addTrack(track, outbound);
-    });
-    this.applyAdaptivePeerQoS(pc);
+    const audioTrack = outbound.getAudioTracks()[0] || null;
+    const videoTrack = outbound.getVideoTracks()[0] || null;
+
+    if (audioTrack) {
+      pc.addTrack(audioTrack, outbound);
+    }
+
+    if (videoTrack) {
+      // Habilita Simulcast multi-camada quando suportado por addTransceiver
+      let addedViaSimulcast = false;
+      if (typeof pc.addTransceiver === "function") {
+        try {
+          pc.addTransceiver(videoTrack, {
+            direction: "sendrecv",
+            streams: [outbound],
+            sendEncodings: [
+              { rid: "low", maxBitrate: 160_000, scaleResolutionDownBy: 4 },
+              { rid: "mid", maxBitrate: 520_000, scaleResolutionDownBy: 2 },
+              { rid: "high", maxBitrate: 1_500_000, scaleResolutionDownBy: 1 },
+            ],
+          });
+          addedViaSimulcast = true;
+        } catch {
+          addedViaSimulcast = false;
+        }
+      }
+      if (!addedViaSimulcast) {
+        pc.addTrack(videoTrack, outbound);
+      }
+    }
+
+    this.applyAdaptivePeerQoS(pc, remotePeerId);
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.isDisconnecting) {
@@ -737,7 +1145,6 @@ export class FreetingWebRtcRoomEngine {
       }
       await pc.setRemoteDescription(new RTCSessionDescription(description));
 
-      // Drena candidatos ICE que chegaram antes do SDP remoto ser aplicado
       const queued = this.pendingIceByPeer.get(fromId);
       if (queued && queued.length > 0) {
         this.pendingIceByPeer.delete(fromId);
@@ -751,7 +1158,7 @@ export class FreetingWebRtcRoomEngine {
       }
 
       if (description.type === "offer") {
-        this.syncTracksOnPeerConnection(pc);
+        this.syncTracksOnPeerConnection(pc, fromId);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         if (pc.localDescription) {
@@ -792,7 +1199,8 @@ export class FreetingWebRtcRoomEngine {
   }
 
   private syncTracksOnPeerConnection(
-    pc: RTCPeerConnection | null | undefined
+    pc: RTCPeerConnection | null | undefined,
+    remotePeerId?: string
   ): boolean {
     if (!pc || pc.signalingState === "closed") return false;
 
@@ -850,11 +1258,23 @@ export class FreetingWebRtcRoomEngine {
 
     replaceForKind("audio", targetAudio);
     replaceForKind("video", targetVideo);
-    this.applyAdaptivePeerQoS(pc);
+    this.applyAdaptivePeerQoS(pc, remotePeerId);
     return needsRenegotiation;
   }
 
-  private applyAdaptivePeerQoS(pc: RTCPeerConnection | null | undefined): void {
+  /**
+   * Informa quais participantes estão visíveis na página atual da grade
+   * para otimizar banda em salas maiores (> 5 pessoas).
+   */
+  public setVisiblePeerIds(peerIds: string[] | null): void {
+    this.visiblePeerIds = peerIds ? new Set(peerIds) : null;
+    this.refreshAllPeersQoS();
+  }
+
+  private applyAdaptivePeerQoS(
+    pc: RTCPeerConnection | null | undefined,
+    remotePeerId?: string
+  ): void {
     if (
       !pc ||
       pc.signalingState === "closed" ||
@@ -867,27 +1287,37 @@ export class FreetingWebRtcRoomEngine {
     const isSharingScreen = Boolean(
       this.localParticipantMeta?.isScreenSharing
     );
+    const isOffPagePeer = Boolean(
+      totalPeers >= 5 &&
+        remotePeerId &&
+        this.visiblePeerIds &&
+        !this.visiblePeerIds.has(remotePeerId)
+    );
 
-    let maxVideoBitrate = 1_400_000;
+    let maxVideoBitrate = 1_500_000;
     let maxVideoFramerate = 30;
     let scaleDown = 1;
 
     if (isSharingScreen) {
-      maxVideoBitrate = totalPeers >= 8 ? 1_200_000 : 1_800_000;
-      maxVideoFramerate = 15;
+      maxVideoBitrate = totalPeers >= 8 ? 1_200_000 : 2_000_000;
+      maxVideoFramerate = 18;
       scaleDown = 1;
+    } else if (isOffPagePeer) {
+      maxVideoBitrate = 120_000;
+      maxVideoFramerate = 12;
+      scaleDown = 3;
     } else if (totalPeers >= 10) {
-      maxVideoBitrate = 180_000;
+      maxVideoBitrate = 190_000;
       maxVideoFramerate = 15;
       scaleDown = 2.5;
     } else if (totalPeers >= 6) {
-      maxVideoBitrate = 320_000;
-      maxVideoFramerate = 18;
+      maxVideoBitrate = 340_000;
+      maxVideoFramerate = 20;
       scaleDown = 2;
     } else if (totalPeers >= 3) {
-      maxVideoBitrate = 650_000;
+      maxVideoBitrate = 720_000;
       maxVideoFramerate = 24;
-      scaleDown = 1.5;
+      scaleDown = 1.25;
     }
 
     pc.getSenders().forEach((sender) => {
@@ -895,7 +1325,12 @@ export class FreetingWebRtcRoomEngine {
       if (!kind || typeof sender.getParameters !== "function") return;
 
       try {
-        const params = sender.getParameters();
+        const params = sender.getParameters() as RTCRtpSendParameters & {
+          degradationPreference?:
+            | "maintain-framerate"
+            | "maintain-resolution"
+            | "balanced";
+        };
         if (!params.encodings || params.encodings.length === 0) {
           params.encodings = [{}];
         }
@@ -914,6 +1349,10 @@ export class FreetingWebRtcRoomEngine {
             }
           ).networkPriority = "high";
         } else if (kind === "video") {
+          params.degradationPreference = isSharingScreen
+            ? "maintain-resolution"
+            : "maintain-framerate";
+
           if (sender.track && "contentHint" in sender.track) {
             try {
               sender.track.contentHint = isSharingScreen ? "detail" : "motion";
@@ -921,9 +1360,22 @@ export class FreetingWebRtcRoomEngine {
               // ignore
             }
           }
-          params.encodings[0].maxBitrate = maxVideoBitrate;
-          params.encodings[0].maxFramerate = maxVideoFramerate;
-          params.encodings[0].scaleResolutionDownBy = scaleDown;
+
+          if (params.encodings.length >= 3) {
+            // Camadas Simulcast [low, mid, high]
+            params.encodings[0].maxBitrate = 150_000;
+            params.encodings[0].maxFramerate = 15;
+            params.encodings[1].maxBitrate = Math.min(520_000, maxVideoBitrate);
+            params.encodings[1].maxFramerate = maxVideoFramerate;
+            params.encodings[1].active = !isOffPagePeer;
+            params.encodings[2].maxBitrate = maxVideoBitrate;
+            params.encodings[2].maxFramerate = maxVideoFramerate;
+            params.encodings[2].active = !isOffPagePeer && totalPeers < 9;
+          } else {
+            params.encodings[0].maxBitrate = maxVideoBitrate;
+            params.encodings[0].maxFramerate = maxVideoFramerate;
+            params.encodings[0].scaleResolutionDownBy = scaleDown;
+          }
         }
         sender.setParameters(params).catch(() => {});
       } catch {
@@ -933,7 +1385,36 @@ export class FreetingWebRtcRoomEngine {
   }
 
   public refreshAllPeersQoS(): void {
-    this.peerConnections.forEach((pc) => this.applyAdaptivePeerQoS(pc));
+    this.peerConnections.forEach((pc, peerId) =>
+      this.applyAdaptivePeerQoS(pc, peerId)
+    );
+  }
+
+  private sanitizeParticipantArray(rawList: unknown[]): WaitingParticipantMeta[] {
+    const out: WaitingParticipantMeta[] = [];
+    for (const item of rawList.slice(0, 80)) {
+      if (!isPrototypeSafeObject(item)) continue;
+      const id = sanitizeSafeText(item.id, 64);
+      const name = sanitizeSafeText(item.name, 60);
+      if (!id || !name) continue;
+      out.push({
+        id,
+        name,
+        role: item.role === "HOST" ? "HOST" : "PARTICIPANT",
+        isSimulated: Boolean(item.isSimulated),
+        isMuted: Boolean(item.isMuted),
+        isCameraOff: Boolean(item.isCameraOff),
+        isScreenSharing: Boolean(item.isScreenSharing),
+        isHandRaised: Boolean(item.isHandRaised),
+        isSpeaking: Boolean(item.isSpeaking),
+        avatarColor: /^#[0-9a-fA-F]{6}$/.test(String(item.avatarColor || ""))
+          ? String(item.avatarColor)
+          : "#059669",
+        joinedAtIso:
+          sanitizeSafeText(item.joinedAtIso, 40) || new Date().toISOString(),
+      });
+    }
+    return out;
   }
 
   private sanitizeIncomingSignal(raw: unknown): RoomSignalPayload | null {
@@ -947,53 +1428,42 @@ export class FreetingWebRtcRoomEngine {
     switch (raw.type) {
       case "PEER_ANNOUNCE": {
         if (!isPrototypeSafeObject(raw.participant)) return null;
-        const p = raw.participant;
-        const id = sanitizeSafeText(p.id, 64);
-        const name = sanitizeSafeText(p.name, 60);
-        if (!id || !name) return null;
+        const list = this.sanitizeParticipantArray([raw.participant]);
+        if (!list[0]) return null;
         return {
           type: "PEER_ANNOUNCE",
           isReply: Boolean(raw.isReply),
-          participant: {
-            id,
-            name,
-            role: p.role === "HOST" ? "HOST" : "PARTICIPANT",
-            isSimulated: Boolean(p.isSimulated),
-            isMuted: Boolean(p.isMuted),
-            isCameraOff: Boolean(p.isCameraOff),
-            isScreenSharing: Boolean(p.isScreenSharing),
-            isHandRaised: Boolean(p.isHandRaised),
-            isSpeaking: Boolean(p.isSpeaking),
-            avatarColor: /^#[0-9a-fA-F]{6}$/.test(String(p.avatarColor || ""))
-              ? String(p.avatarColor)
-              : "#059669",
-            joinedAtIso:
-              sanitizeSafeText(p.joinedAtIso, 40) || new Date().toISOString(),
-          },
+          participant: list[0],
         };
       }
       case "ROSTER_SYNC": {
         if (!Array.isArray(raw.participants) || raw.participants.length > 100) {
           return null;
         }
-        const sanitizedList: Array<Omit<RoomParticipant, "stream" | "isLocal">> =
-          [];
-        for (const item of raw.participants) {
-          const wrapped = this.sanitizeIncomingSignal({
-            type: "PEER_ANNOUNCE",
-            participant: item,
-          });
-          if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
-            sanitizedList.push(wrapped.participant);
-          }
-        }
         return {
           type: "ROSTER_SYNC",
-          participants: sanitizedList,
+          participants: this.sanitizeParticipantArray(raw.participants),
           roomLocked:
             typeof raw.roomLocked === "boolean" ? raw.roomLocked : undefined,
+          waitingRoomEnabled:
+            typeof raw.waitingRoomEnabled === "boolean"
+              ? raw.waitingRoomEnabled
+              : undefined,
         };
       }
+      case "WAITING_ROOM_STATE":
+        return {
+          type: "WAITING_ROOM_STATE",
+          enabled: Boolean(raw.enabled),
+        };
+      case "WAITING_LIST_SYNC":
+        return {
+          type: "WAITING_LIST_SYNC",
+          waitingList: Array.isArray(raw.waitingList)
+            ? this.sanitizeParticipantArray(raw.waitingList)
+            : [],
+          waitingRoomEnabled: Boolean(raw.waitingRoomEnabled),
+        };
       case "PEER_STATE_UPDATE": {
         const pid = sanitizeSafeText(raw.participantId, 64);
         if (!pid || !isPrototypeSafeObject(raw.patch)) return null;
@@ -1131,6 +1601,11 @@ export class FreetingWebRtcRoomEngine {
   }
 
   private async handleIncomingSignal(data: RoomSignalPayload): Promise<void> {
+    if (data.type === "CHAT_MESSAGE") {
+      if (this.seenChatIds.has(data.message.id)) return;
+      this.seenChatIds.add(data.message.id);
+    }
+
     if (data.type === "PEER_ANNOUNCE") {
       if (data.participant.id === this.localId) return;
 
@@ -1156,6 +1631,13 @@ export class FreetingWebRtcRoomEngine {
         this.onSignalCallback({
           type: "ROOM_LOCK_STATE",
           locked: data.roomLocked,
+        });
+      }
+      if (typeof data.waitingRoomEnabled === "boolean") {
+        this.waitingRoomEnabled = data.waitingRoomEnabled;
+        this.onSignalCallback({
+          type: "WAITING_ROOM_STATE",
+          enabled: data.waitingRoomEnabled,
         });
       }
       for (const peerMeta of data.participants) {
@@ -1197,8 +1679,19 @@ export class FreetingWebRtcRoomEngine {
       }
     } else if (data.type === "ROOM_LOCK_STATE") {
       this.roomLocked = data.locked;
+    } else if (data.type === "WAITING_ROOM_STATE") {
+      this.waitingRoomEnabled = data.enabled;
     } else if (data.type === "PEER_LEAVE") {
       this.knownRoster.delete(data.participantId);
+      const dc = this.dataChannels.get(data.participantId);
+      if (dc) {
+        try {
+          dc.close();
+        } catch {
+          // ignore
+        }
+        this.dataChannels.delete(data.participantId);
+      }
       const pc = this.peerConnections.get(data.participantId);
       if (pc) {
         try {
@@ -1217,6 +1710,22 @@ export class FreetingWebRtcRoomEngine {
   public setRoomLocked(locked: boolean): void {
     this.roomLocked = locked;
     this.broadcast({ type: "ROOM_LOCK_STATE", locked });
+  }
+
+  public setWaitingRoomEnabled(enabled: boolean): void {
+    this.waitingRoomEnabled = enabled;
+    this.broadcast({ type: "WAITING_ROOM_STATE", enabled });
+  }
+
+  public admitWaitingParticipant(
+    targetParticipantId: string,
+    admit: boolean
+  ): void {
+    this.sendSignalToServer({
+      type: "HOST_ADMIT_PEER",
+      targetParticipantId,
+      admit,
+    });
   }
 
   public requestMuteAll(requestedBy: string): void {
@@ -1256,9 +1765,12 @@ export class FreetingWebRtcRoomEngine {
     }
 
     this.peerConnections.forEach((pc, remotePeerId) => {
-      const needsRenegotiation = this.syncTracksOnPeerConnection(pc);
+      const needsRenegotiation = this.syncTracksOnPeerConnection(
+        pc,
+        remotePeerId
+      );
       if (needsRenegotiation && pc.signalingState === "stable") {
-        this.negotiateOfferWithPeer(remotePeerId, pc);
+        void this.negotiateOfferWithPeer(remotePeerId, pc);
       }
     });
 
@@ -1286,6 +1798,23 @@ export class FreetingWebRtcRoomEngine {
   }
 
   public broadcast(payload: RoomSignalPayload): void {
+    if (payload.type === "CHAT_MESSAGE") {
+      this.seenChatIds.add(payload.message.id);
+      const p2pPacket = JSON.stringify({
+        kind: "P2P_CHAT",
+        message: payload.message,
+      });
+      for (const dc of this.dataChannels.values()) {
+        if (dc.readyState === "open") {
+          try {
+            dc.send(p2pPacket);
+          } catch {
+            // fallback server delivery below also covers peers in negotiation
+          }
+        }
+      }
+    }
+
     this.broadcastLocalChannel(payload);
     this.sendSignalToServer(payload);
   }
@@ -1320,6 +1849,16 @@ export class FreetingWebRtcRoomEngine {
       }
       this.signalingSocket = null;
     }
+
+    this.dataChannels.forEach((dc) => {
+      try {
+        dc.close();
+      } catch {
+        // ignore
+      }
+    });
+    this.dataChannels.clear();
+    this.incomingFiles.clear();
 
     this.peerConnections.forEach((pc) => {
       try {

@@ -54,6 +54,8 @@ import {
   ShieldCheck,
   ZoomIn,
   Trash2,
+  Paperclip,
+  Settings,
 } from "lucide-react";
 import {
   formatShareableLink,
@@ -78,13 +80,21 @@ import {
 import {
   RoomParticipant,
   RoomChatMessage,
+  SharedRoomFile,
+  WaitingParticipantMeta,
   RoomCaptionEntry,
   FloatingReaction,
   FreetingWebRtcRoomEngine,
   pickAvatarColor,
 } from "@/services/webrtcRoomEngine";
 import { exportMeetingMinutesMarkdown } from "@/domain/meetingMinutesExporter";
-import { warmUpApiBackend } from "@/config/apiClient";
+import { claimRoomHostToken, warmUpApiBackend } from "@/config/apiClient";
+import { useMediaDevicesCatalog } from "@/hooks/useMediaDevicesCatalog";
+import { DeviceSelectorModal } from "./DeviceSelectorModal";
+import {
+  GuestWaitingHoldOverlay,
+  HostWaitingRoomBanner,
+} from "./WaitingRoomBanner";
 import {
   loadLgpdConsent,
   saveLgpdConsent,
@@ -576,6 +586,29 @@ export function MeetingRoomView({
   const [openDeviceMenu, setOpenDeviceMenu] = useState<
     null | "mic" | "camera"
   >(null);
+  const openDeviceMenuRef = useRef(openDeviceMenu);
+  openDeviceMenuRef.current = openDeviceMenu;
+
+  const {
+    microphones: catalogMics,
+    cameras: catalogCams,
+    speakers: catalogSpeakers,
+    selectedDevices: catalogSelectedDevices,
+    updateSelectedDevice: updateCatalogSelectedDevice,
+    refreshDevices: refreshCatalogDevices,
+  } = useMediaDevicesCatalog();
+
+  const [showDeviceSelectorModal, setShowDeviceSelectorModal] = useState(false);
+  const [isWaitingRoomEnabled, setIsWaitingRoomEnabled] = useState(false);
+  const [isHeldInWaitingRoom, setIsHeldInWaitingRoom] = useState(false);
+  const [waitingGuests, setWaitingGuests] = useState<WaitingParticipantMeta[]>(
+    []
+  );
+  const [sharedFiles, setSharedFiles] = useState<SharedRoomFile[]>([]);
+  const [fileUploadProgress, setFileUploadProgress] = useState<number | null>(
+    null
+  );
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [audioWakeTick, setAudioWakeTick] = useState<number>(0);
   const [isAudioAutoplayBlocked, setIsAudioAutoplayBlocked] =
@@ -967,8 +1000,8 @@ export function MeetingRoomView({
         const level = Math.min(100, Math.round(rms * 320));
         const now = Date.now();
 
-        // Throttle UI state updates to ~10fps so React stays idle when menu is closed
-        if (now - lastUiMeterUpdateAt > 100) {
+        // Atualiza medidor visual somente se o menu de microfone estiver aberto (evita re-renders ociosos)
+        if (openDeviceMenuRef.current === "mic" && now - lastUiMeterUpdateAt > 100) {
           lastUiMeterUpdateAt = now;
           setMicInputLevel((prev) =>
             Math.abs(prev - level) >= 3 ? level : prev
@@ -1038,9 +1071,27 @@ export function MeetingRoomView({
     setSavedRecordings(list);
   }, []);
 
+  const participantsRef = useRef<RoomParticipant[]>(participants);
+  participantsRef.current = participants;
+  const captionsRef = useRef<RoomCaptionEntry[]>(captions);
+  captionsRef.current = captions;
+
   useEffect(() => {
     warmUpApiBackend();
+    if (initialIsCreator) {
+      void claimRoomHostToken(roomCode);
+    }
+    if (catalogSelectedDevices.audioInputId) {
+      setSelectedMicId(catalogSelectedDevices.audioInputId);
+    }
+    if (catalogSelectedDevices.videoInputId) {
+      setSelectedCamId(catalogSelectedDevices.videoInputId);
+    }
+    if (catalogSelectedDevices.audioOutputId) {
+      setSelectedSpeakerId(catalogSelectedDevices.audioOutputId);
+    }
     refreshVault();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshVault]);
 
   const muteLocalMicSilently = useCallback(
@@ -1167,6 +1218,23 @@ export function MeetingRoomView({
         } else if (payload.type === "ROOM_LOCKED_REJECT") {
           showToast(payload.reason || "Esta sala está trancada pelo organizador.");
           setInPreJoinLobby(true);
+        } else if (payload.type === "WAITING_ROOM_STATE") {
+          setIsWaitingRoomEnabled(payload.enabled);
+        } else if (payload.type === "WAITING_ROOM_HOLD") {
+          setIsHeldInWaitingRoom(payload.waitingRoomEnabled);
+        } else if (payload.type === "WAITING_ROOM_REJECTED") {
+          setIsHeldInWaitingRoom(false);
+          showToast(payload.reason || "Sua entrada não foi autorizada.");
+          setInPreJoinLobby(true);
+        } else if (payload.type === "WAITING_LIST_SYNC") {
+          setWaitingGuests(payload.waitingList);
+          setIsWaitingRoomEnabled(payload.waitingRoomEnabled);
+          if (payload.waitingList.length > 0) {
+            showToast(
+              `${payload.waitingList[payload.waitingList.length - 1].name} aguarda na Sala de Espera`,
+              true
+            );
+          }
         } else if (payload.type === "HOST_MUTE_ALL") {
           muteLocalMicSilently(
             `Microfones silenciados por ${payload.requestedBy}`
@@ -1232,6 +1300,18 @@ export function MeetingRoomView({
         });
         recorderRef.current?.attachAudioStream(stream);
         setAudioWakeTick((t) => t + 1);
+      },
+      onFileReceived: (fileEntry) => {
+        setSharedFiles((prev) =>
+          prev.some((f) => f.id === fileEntry.id) ? prev : [...prev, fileEntry]
+        );
+        if (activeDrawerRef.current !== "chat") {
+          setUnreadChatCount((c) => c + 1);
+        }
+        showToast(
+          `Arquivo P2P recebido de ${fileEntry.senderName}: ${fileEntry.fileName}`,
+          true
+        );
       },
     });
 
@@ -1805,12 +1885,41 @@ export function MeetingRoomView({
         ],
         roomCode,
         participantNames: participants.map((p) => p.name),
-        getActiveCaption: () =>
-          captions.length > 0
-            ? `${captions[captions.length - 1].speakerName}: ${
-                captions[captions.length - 1].text
+        getActiveCaption: () => {
+          const caps = captionsRef.current;
+          return caps.length > 0
+            ? `${caps[caps.length - 1].speakerName}: ${
+                caps[caps.length - 1].text
               }`
-            : "",
+            : "";
+        },
+        getLiveMosaicSources: () => {
+          const currentPeers = participantsRef.current;
+          const remoteScreen = currentPeers.find(
+            (p) => !p.isLocal && p.isScreenSharing && p.stream
+          );
+          const activeScreen = isScreenSharingRef.current
+            ? screenStreamRef.current
+            : remoteScreen?.stream || null;
+
+          return {
+            screenStream: activeScreen,
+            tiles: currentPeers.map((p) => ({
+              id: p.id,
+              name: p.name,
+              stream: p.isLocal
+                ? p.isCameraOff
+                  ? null
+                  : localStreamRef.current
+                : p.isCameraOff
+                  ? null
+                  : p.stream || null,
+              isMuted: p.isMuted,
+              isSpeaking: p.isSpeaking,
+              avatarColor: p.avatarColor,
+            })),
+          };
+        },
       });
       saveLgpdConsent({ recordingConsentGranted: true });
       const lgpdNotice: RoomChatMessage = {
@@ -2285,6 +2394,83 @@ export function MeetingRoomView({
     sortedParticipants.length - visibleGridParticipants.length
   );
 
+  // Informa ao motor WebRTC quais peers estão visíveis na página atual (Simulcast / economia de banda)
+  useEffect(() => {
+    webrtcEngineRef.current?.setVisiblePeerIds(
+      visibleGridParticipants.map((p) => p.id)
+    );
+  }, [visibleGridParticipants]);
+
+  const handleSelectFileP2P = useCallback(
+    async (file: File) => {
+      if (!webrtcEngineRef.current) return;
+      const localSender =
+        displayName.trim() || (isCreatorRole ? "Organizador" : "Participante");
+      setFileUploadProgress(0);
+      const result = await webrtcEngineRef.current.sendFileToRoom(
+        file,
+        localSender,
+        (pct) => setFileUploadProgress(pct)
+      );
+      setFileUploadProgress(null);
+      if (!result.ok || !result.sharedFile) {
+        showToast(result.error || "Não foi possível enviar o arquivo.");
+        return;
+      }
+      setSharedFiles((prev) => [...prev, result.sharedFile!]);
+      showToast(`Arquivo enviado via P2P: ${file.name}`);
+    },
+    [displayName, isCreatorRole, showToast]
+  );
+
+  const handleAdmitWaitingGuest = useCallback(
+    (peerId: string, admit: boolean) => {
+      webrtcEngineRef.current?.admitWaitingParticipant(peerId, admit);
+      setWaitingGuests((prev) => prev.filter((g) => g.id !== peerId));
+    },
+    []
+  );
+
+  const handleAdmitAllWaitingGuests = useCallback(() => {
+    waitingGuests.forEach((guest) => {
+      webrtcEngineRef.current?.admitWaitingParticipant(guest.id, true);
+    });
+    setWaitingGuests([]);
+  }, [waitingGuests]);
+
+  const handleModalDeviceChange = useCallback(
+    (patch: {
+      audioInputId?: string;
+      videoInputId?: string;
+      audioOutputId?: string;
+    }) => {
+      updateCatalogSelectedDevice(patch);
+      if (typeof patch.audioInputId === "string") {
+        setSelectedMicId(patch.audioInputId);
+        if (!isMuted && patch.audioInputId) {
+          void acquireMicrophoneTrack(patch.audioInputId);
+        }
+      }
+      if (typeof patch.videoInputId === "string") {
+        setSelectedCamId(patch.videoInputId);
+        if (!isCameraOff && patch.videoInputId) {
+          void acquireCameraTrack({ deviceId: patch.videoInputId });
+        }
+      }
+      if (typeof patch.audioOutputId === "string") {
+        setSelectedSpeakerId(patch.audioOutputId);
+        setAudioWakeTick((t) => t + 1);
+      }
+    },
+    [
+      updateCatalogSelectedDevice,
+      isMuted,
+      isCameraOff,
+      acquireMicrophoneTrack,
+      acquireCameraTrack,
+    ]
+  );
+
   const shouldMirrorLocalVideo =
     cameraFacingMode === "user" && !isVirtualCamera;
 
@@ -2333,6 +2519,18 @@ export function MeetingRoomView({
           </button>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void refreshCatalogDevices();
+                setShowDeviceSelectorModal(true);
+              }}
+              aria-label="Configurar microfone, câmera e alto-falante"
+              className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 bg-white/[0.06] text-slate-200 ring-1 ring-white/10 hover:bg-white/10 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5 text-teal-400" />
+              <span className="hidden sm:inline">Dispositivos</span>
+            </button>
             <button
               type="button"
               onClick={() => setHighContrastMode((v) => !v)}
@@ -2535,6 +2733,18 @@ export function MeetingRoomView({
             </p>
           </form>
         </main>
+        <DeviceSelectorModal
+          open={showDeviceSelectorModal}
+          onClose={() => setShowDeviceSelectorModal(false)}
+          microphones={catalogMics}
+          cameras={catalogCams}
+          speakers={catalogSpeakers}
+          selectedDevices={catalogSelectedDevices}
+          onChangeDevice={handleModalDeviceChange}
+          onRefreshDevices={refreshCatalogDevices}
+          isDark
+          isHC={highContrastMode}
+        />
       </div>
     );
   }
@@ -3273,6 +3483,39 @@ export function MeetingRoomView({
                 {activeDrawer === "chat" && (
                   <div className="flex flex-col h-full justify-between gap-3">
                     <div className="space-y-2.5 overflow-y-auto pr-1 flex-1">
+                      {sharedFiles.length > 0 && (
+                        <div className="space-y-2 pb-2 border-b border-white/10">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
+                            Arquivos compartilhados P2P ({sharedFiles.length})
+                          </div>
+                          {sharedFiles.map((f) => (
+                            <div
+                              key={f.id}
+                              className="bg-white/[0.05] ring-1 ring-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate">
+                                  {f.fileName}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {f.senderName} ·{" "}
+                                  {(f.sizeBytes / 1024).toFixed(1)} KB ·{" "}
+                                  {f.timestamp}
+                                </div>
+                              </div>
+                              <a
+                                href={f.blobUrl}
+                                download={f.fileName}
+                                className="h-8 px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white font-bold inline-flex items-center gap-1 shrink-0"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Baixar</span>
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       {chatMessages.map((m) => (
                         <div
                           key={m.id}
@@ -3291,15 +3534,44 @@ export function MeetingRoomView({
                       ))}
                       <div ref={chatEndRef} />
                     </div>
+                    {fileUploadProgress !== null && (
+                      <div className="px-3 py-1.5 rounded-lg bg-teal-500/15 text-teal-300 text-[11px] flex items-center justify-between">
+                        <span>Enviando arquivo P2P...</span>
+                        <span className="font-mono-tabular font-bold">
+                          {fileUploadProgress}%
+                        </span>
+                      </div>
+                    )}
                     <form
                       onSubmit={handleSendChat}
-                      className="flex gap-2 pt-1 shrink-0"
+                      className="flex gap-2 pt-1 shrink-0 items-center"
                     >
+                      <input
+                        ref={chatFileInputRef}
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            void handleSelectFileP2P(file);
+                            e.target.value = "";
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => chatFileInputRef.current?.click()}
+                        title="Enviar arquivo direto P2P (até 25 MB)"
+                        aria-label="Anexar arquivo P2P"
+                        className="h-11 w-11 rounded-xl bg-white/[0.06] hover:bg-white/12 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <Paperclip className="w-4 h-4" />
+                      </button>
                       <input
                         type="text"
                         value={chatDraft}
                         onChange={(e) => setChatDraft(e.target.value)}
-                        placeholder="Escrever no chat..."
+                        placeholder="Mensagem ou anexo P2P..."
                         className="flex-1 bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
                       />
                       <button
@@ -3492,6 +3764,36 @@ export function MeetingRoomView({
                         </div>
                       </div>
                     </div>
+
+                    {isCreatorRole && (
+                      <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-medium text-white">
+                            Sala de Espera (aprovar entrada)
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Novos convidados aguardam sua permissão antes de entrar
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={isWaitingRoomEnabled}
+                          onChange={(e) => {
+                            const nextVal = e.target.checked;
+                            setIsWaitingRoomEnabled(nextVal);
+                            webrtcEngineRef.current?.setWaitingRoomEnabled(
+                              nextVal
+                            );
+                            showToast(
+                              nextVal
+                                ? "Sala de Espera ativada"
+                                : "Sala de Espera desativada"
+                            );
+                          }}
+                          className="w-5 h-5 accent-emerald-500 shrink-0"
+                        />
+                      </div>
+                    )}
 
                     <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 flex items-center justify-between gap-3">
                       <div>
@@ -4435,6 +4737,18 @@ export function MeetingRoomView({
                   type="button"
                   onClick={() => {
                     setShowMoreMenu(false);
+                    void refreshCatalogDevices();
+                    setShowDeviceSelectorModal(true);
+                  }}
+                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
+                >
+                  <Settings className="w-4 h-4 text-teal-400" />
+                  <span>Microfone, Câmera e Alto-falante</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
                     setLowDataMode((v) => !v);
                     showToast(
                       !lowDataMode
@@ -4648,6 +4962,36 @@ export function MeetingRoomView({
           </div>
         </div>
       )}
+
+      {isCreatorRole && (
+        <HostWaitingRoomBanner
+          waitingList={waitingGuests}
+          onAdmit={handleAdmitWaitingGuest}
+          onAdmitAll={handleAdmitAllWaitingGuests}
+          isHC={highContrastMode}
+        />
+      )}
+
+      {isHeldInWaitingRoom && (
+        <GuestWaitingHoldOverlay
+          roomCode={roomCode}
+          onCancel={handleEndCall}
+          isHC={highContrastMode}
+        />
+      )}
+
+      <DeviceSelectorModal
+        open={showDeviceSelectorModal}
+        onClose={() => setShowDeviceSelectorModal(false)}
+        microphones={catalogMics}
+        cameras={catalogCams}
+        speakers={catalogSpeakers}
+        selectedDevices={catalogSelectedDevices}
+        onChangeDevice={handleModalDeviceChange}
+        onRefreshDevices={refreshCatalogDevices}
+        isDark
+        isHC={highContrastMode}
+      />
     </div>
   );
 }

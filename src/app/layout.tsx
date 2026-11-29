@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
 import "./globals.css";
 
 const sansFont = Plus_Jakarta_Sans({
@@ -47,6 +48,7 @@ export default function RootLayout({
   return (
     <html lang="pt-BR" className={`${sansFont.variable} ${monoFont.variable}`}>
       <body className="antialiased selection:bg-teal-500/25 selection:text-teal-900 dark:selection:text-teal-100 overscroll-none">
+        <ServiceWorkerRegistrar />
         {children}
       </body>
     </html>
