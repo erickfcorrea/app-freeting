@@ -539,8 +539,16 @@ export class FreetingWebRtcRoomEngine {
         }
       }, 900);
     } catch {
-      // Sem backend acessível no momento; BroadcastChannel local permanece ativo
+      // Caso o Render esteja acordando (cold start), mantém BroadcastChannel ativo e re-tenta em 4s
       this.signalingMode = "local-only";
+      if (!this.isDisconnecting) {
+        if (this.wsReconnectTimer) clearTimeout(this.wsReconnectTimer);
+        this.wsReconnectTimer = setTimeout(() => {
+          if (!this.isDisconnecting && this.signalingMode === "local-only") {
+            this.initSelfOwnedSignaling(preferHostRole);
+          }
+        }, 4000);
+      }
     }
   }
 

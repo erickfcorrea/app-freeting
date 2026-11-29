@@ -84,6 +84,7 @@ import {
   pickAvatarColor,
 } from "@/services/webrtcRoomEngine";
 import { exportMeetingMinutesMarkdown } from "@/domain/meetingMinutesExporter";
+import { warmUpApiBackend } from "@/config/apiClient";
 import {
   loadLgpdConsent,
   saveLgpdConsent,
@@ -1038,6 +1039,7 @@ export function MeetingRoomView({
   }, []);
 
   useEffect(() => {
+    warmUpApiBackend();
     refreshVault();
   }, [refreshVault]);
 
