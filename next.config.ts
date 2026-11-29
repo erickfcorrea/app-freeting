@@ -1,13 +1,36 @@
 import type { NextConfig } from "next";
 import path from "path";
 
+const configuredApiOrigin = (process.env.NEXT_PUBLIC_API_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+const configuredWsOrigin = configuredApiOrigin.startsWith("https://")
+  ? `wss://${configuredApiOrigin.slice("https://".length)}`
+  : configuredApiOrigin.startsWith("http://")
+    ? `ws://${configuredApiOrigin.slice("http://".length)}`
+    : "";
+
+const connectSources = [
+  "'self'",
+  "http://localhost:4000",
+  "ws://localhost:4000",
+  "http://127.0.0.1:4000",
+  "ws://127.0.0.1:4000",
+  configuredApiOrigin,
+  configuredWsOrigin,
+  "https://vercel.live",
+]
+  .filter(Boolean)
+  .join(" ");
+
 const cspDirectives = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://vercel.live",
   "style-src 'self' 'unsafe-inline' https://vercel.live",
   "img-src 'self' data: blob: https://vercel.live https://vercel.com",
   "media-src 'self' blob: mediastream:",
-  "connect-src 'self' https://*.peerjs.com wss://*.peerjs.com https://vercel.live wss://ws-us3.pusher.com",
+  `connect-src ${connectSources}`,
   "font-src 'self' data: https://assets.vercel.com",
   "worker-src 'self' blob:",
   "object-src 'none'",

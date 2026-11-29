@@ -4,7 +4,6 @@ import React, { useState, useEffect, useCallback } from "react";
 import {
   Keyboard,
   Video,
-  Sparkles,
   Settings,
   Calendar,
   Phone,
@@ -62,6 +61,7 @@ import {
   saveLgpdConsent,
 } from "@/domain/lgpdCompliance";
 import { validateAndSanitizeMeetingInput } from "@/domain/securityGuard";
+import { getApiEndpoint } from "@/config/apiClient";
 import { FreetingEmptyIllustration } from "./FreetingEmptyIllustration";
 import { MeetingRoomView } from "../room/MeetingRoomView";
 
@@ -127,7 +127,6 @@ export function FreetingHomeDashboard() {
   const [laterRoomCode, setLaterRoomCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
-  const [showAiNotesModal, setShowAiNotesModal] = useState(false);
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [previewRecordingUrl, setPreviewRecordingUrl] = useState<{
@@ -188,7 +187,6 @@ export function FreetingHomeDashboard() {
       ? extractRoomCode(rawCode) || rawCode
       : generateRoomCode();
     setLaterRoomCode(null);
-    setShowAiNotesModal(false);
     setJoinError(null);
     setIsRoomCreator(asCreator);
     if (typeof window !== "undefined") {
@@ -237,7 +235,9 @@ export function FreetingHomeDashboard() {
     }
 
     try {
-      const res = await fetch("/api/meetings", { cache: "no-store" });
+      const res = await fetch(getApiEndpoint("/api/meetings"), {
+        cache: "no-store",
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.meetings) && data.meetings.length > 0) {
@@ -292,9 +292,12 @@ export function FreetingHomeDashboard() {
     }
     for (const mtg of meetings) {
       try {
-        await fetch(`/api/meetings?id=${encodeURIComponent(mtg.id)}`, {
-          method: "DELETE",
-        });
+        await fetch(
+          `${getApiEndpoint("/api/meetings")}?id=${encodeURIComponent(mtg.id)}`,
+          {
+            method: "DELETE",
+          },
+        );
       } catch {
         // ignore
       }
@@ -323,7 +326,7 @@ export function FreetingHomeDashboard() {
     }
     if (createdItem) {
       try {
-        await fetch("/api/meetings", {
+        await fetch(getApiEndpoint("/api/meetings"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(createdItem),
@@ -404,7 +407,6 @@ export function FreetingHomeDashboard() {
       endTime: "",
       hostName: "Organizador",
       status: "SCHEDULED",
-      aiNotesEnabled: true,
       unlimitedRecordingEnabled: true,
       description: newDescription.trim() || "",
     };
@@ -418,9 +420,12 @@ export function FreetingHomeDashboard() {
     setMeetings(filtered);
     try {
       localStorage.setItem(STORAGE_MEETINGS_KEY, JSON.stringify(filtered));
-      await fetch(`/api/meetings?id=${encodeURIComponent(id)}`, {
-        method: "DELETE",
-      });
+      await fetch(
+        `${getApiEndpoint("/api/meetings")}?id=${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+        },
+      );
     } catch {
       // ignore
     }
@@ -534,7 +539,9 @@ export function FreetingHomeDashboard() {
     : "bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold shadow-sm";
 
   return (
-    <div className={`min-h-[100dvh] flex flex-col transition-colors duration-200 ${rootBgClass}`}>
+    <div
+      className={`min-h-[100dvh] flex flex-col transition-colors duration-200 ${rootBgClass}`}
+    >
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2.5 focus:left-2.5 focus:z-50 focus:bg-[#0D9488] focus:text-white focus:px-4 focus:py-2 focus:rounded-xl focus:text-sm focus:font-semibold"
@@ -637,7 +644,9 @@ export function FreetingHomeDashboard() {
                     if (tab.id === "recordings") refreshRecordings();
                   }}
                   className={`h-9 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${
-                    isActive ? primaryActionClass : "opacity-80 hover:opacity-100"
+                    isActive
+                      ? primaryActionClass
+                      : "opacity-80 hover:opacity-100"
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -757,44 +766,31 @@ export function FreetingHomeDashboard() {
               </button>
 
               {/* Secondary Direct Actions */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={handleCreateMeetingForLater}
-                  className={`min-h-[56px] px-2.5 py-2 rounded-2xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 transition hover:opacity-90 cursor-pointer ${subtleBoxClass}`}
+                  className={`min-h-[52px] px-3 py-2 rounded-2xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition hover:opacity-90 cursor-pointer ${subtleBoxClass}`}
                 >
                   <Link2
                     className={`w-4 h-4 ${
                       isHC ? "text-yellow-300" : "text-[#0D9488]"
                     }`}
                   />
-                  <span className="text-center leading-tight">Criar link</span>
+                  <span>Criar link para depois</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleOpenScheduleModal}
-                  className={`min-h-[56px] px-2.5 py-2 rounded-2xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 transition hover:opacity-90 cursor-pointer ${subtleBoxClass}`}
+                  className={`min-h-[52px] px-3 py-2 rounded-2xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition hover:opacity-90 cursor-pointer ${subtleBoxClass}`}
                 >
                   <Calendar
                     className={`w-4 h-4 ${
                       isHC ? "text-yellow-300" : "text-[#0D9488]"
                     }`}
                   />
-                  <span className="text-center leading-tight">Agendar</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowAiNotesModal(true)}
-                  className={`min-h-[56px] px-2.5 py-2 rounded-2xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 transition hover:opacity-90 cursor-pointer ${subtleBoxClass}`}
-                >
-                  <Sparkles
-                    className={`w-4 h-4 ${
-                      isHC ? "text-yellow-300" : "text-amber-500"
-                    }`}
-                  />
-                  <span className="text-center leading-tight">Notas IA</span>
+                  <span>Agendar horário</span>
                 </button>
               </div>
 
@@ -808,7 +804,9 @@ export function FreetingHomeDashboard() {
                 <div
                   className={`flex items-center rounded-2xl min-h-[50px] pl-3.5 pr-1.5 ${subtleBoxClass}`}
                 >
-                  <Keyboard className={`w-4 h-4 mr-2.5 shrink-0 ${mutedClass}`} />
+                  <Keyboard
+                    className={`w-4 h-4 mr-2.5 shrink-0 ${mutedClass}`}
+                  />
                   <input
                     type="text"
                     value={joinInput}
@@ -978,7 +976,9 @@ export function FreetingHomeDashboard() {
               ) : (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className={`text-xs font-semibold uppercase tracking-wider ${mutedClass}`}>
+                    <span
+                      className={`text-xs font-semibold uppercase tracking-wider ${mutedClass}`}
+                    >
                       Agendadas ({todaysMeetings.length})
                     </span>
                     <button
@@ -1059,13 +1059,16 @@ export function FreetingHomeDashboard() {
 
         {activeNav === "calls" && (
           <div className="max-w-xl mx-auto py-4">
-            <div className={`rounded-[24px] p-6 sm:p-8 text-center space-y-4 ${cardClass}`}>
+            <div
+              className={`rounded-[24px] p-6 sm:p-8 text-center space-y-4 ${cardClass}`}
+            >
               <div className="w-14 h-14 rounded-2xl bg-[#0D9488]/15 text-[#0D9488] flex items-center justify-center mx-auto">
                 <Phone className="w-6 h-6" />
               </div>
               <h2 className="text-xl font-bold">Ligações diretas</h2>
               <p className={`text-sm max-w-md mx-auto ${mutedClass}`}>
-                Inicie uma chamada de vídeo ou áudio instantaneamente e envie o link para quem quiser chamar.
+                Inicie uma chamada de vídeo ou áudio instantaneamente e envie o
+                link para quem quiser chamar.
               </p>
               <div className="pt-1">
                 <button
@@ -1090,7 +1093,8 @@ export function FreetingHomeDashboard() {
                   <span>Gravações salvas ({recordings.length})</span>
                 </h2>
                 <p className={`text-xs mt-0.5 ${mutedClass}`}>
-                  Armazenadas localmente no seu navegador, prontas para assistir ou baixar.
+                  Armazenadas localmente no seu navegador, prontas para assistir
+                  ou baixar.
                 </p>
               </div>
               <button
@@ -1103,8 +1107,12 @@ export function FreetingHomeDashboard() {
             </div>
 
             {recordings.length === 0 ? (
-              <div className={`rounded-[24px] p-10 text-center text-sm ${cardClass}`}>
-                <p className={mutedClass}>Nenhuma gravação disponível no momento.</p>
+              <div
+                className={`rounded-[24px] p-10 text-center text-sm ${cardClass}`}
+              >
+                <p className={mutedClass}>
+                  Nenhuma gravação disponível no momento.
+                </p>
               </div>
             ) : (
               <div className="space-y-3">
@@ -1115,13 +1123,17 @@ export function FreetingHomeDashboard() {
                   >
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold">{rec.title}</span>
+                        <span className="text-sm font-semibold">
+                          {rec.title}
+                        </span>
                         <span className="font-mono-tabular text-xs bg-[#0D9488]/15 text-[#0D9488] px-2.5 py-0.5 rounded-lg font-semibold">
                           {formatUnlimitedDuration(rec.durationSeconds)} ·{" "}
                           {formatRecordingBytes(rec.totalBytes)}
                         </span>
                       </div>
-                      <div className={`font-mono-tabular text-xs mt-1 ${mutedClass}`}>
+                      <div
+                        className={`font-mono-tabular text-xs mt-1 ${mutedClass}`}
+                      >
                         Sala: <code>{rec.roomCode}</code> ·{" "}
                         {new Date(rec.startedAtIso).toLocaleString("pt-BR")}
                       </div>
@@ -1241,7 +1253,9 @@ export function FreetingHomeDashboard() {
           aria-modal="true"
           className="fixed inset-0 bg-black/75 flex items-end sm:items-center justify-center sm:p-4 z-50"
         >
-          <div className={`rounded-t-3xl sm:rounded-3xl max-w-3xl w-full p-5 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}>
+          <div
+            className={`rounded-t-3xl sm:rounded-3xl max-w-3xl w-full p-5 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold truncate pr-2">
                 {previewRecordingUrl.title}
@@ -1275,7 +1289,9 @@ export function FreetingHomeDashboard() {
           aria-modal="true"
           className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
         >
-          <div className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl animate-sheet-up ${cardClass}`}>
+          <div
+            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl animate-sheet-up ${cardClass}`}
+          >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">Link da sua reunião</h3>
               <button
@@ -1290,7 +1306,9 @@ export function FreetingHomeDashboard() {
             <p className={`text-sm mb-4 ${mutedClass}`}>
               Copie ou compartilhe este link com quem vai participar.
             </p>
-            <div className={`rounded-xl px-3.5 py-3 flex items-center justify-between gap-2 mb-5 ${subtleBoxClass}`}>
+            <div
+              className={`rounded-xl px-3.5 py-3 flex items-center justify-between gap-2 mb-5 ${subtleBoxClass}`}
+            >
               <span className="font-mono-tabular text-xs sm:text-sm truncate">
                 {formatShareableLink(
                   laterRoomCode,
@@ -1388,7 +1406,9 @@ export function FreetingHomeDashboard() {
               </button>
             </div>
             <div>
-              <label className={`block text-xs font-semibold mb-1 ${mutedClass}`}>
+              <label
+                className={`block text-xs font-semibold mb-1 ${mutedClass}`}
+              >
                 Título da reunião
               </label>
               <input
@@ -1402,7 +1422,9 @@ export function FreetingHomeDashboard() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={`block text-xs font-semibold mb-1 ${mutedClass}`}>
+                <label
+                  className={`block text-xs font-semibold mb-1 ${mutedClass}`}
+                >
                   Data
                 </label>
                 <input
@@ -1413,7 +1435,9 @@ export function FreetingHomeDashboard() {
                 />
               </div>
               <div>
-                <label className={`block text-xs font-semibold mb-1 ${mutedClass}`}>
+                <label
+                  className={`block text-xs font-semibold mb-1 ${mutedClass}`}
+                >
                   Horário
                 </label>
                 <input
@@ -1425,7 +1449,9 @@ export function FreetingHomeDashboard() {
               </div>
             </div>
             <div>
-              <label className={`block text-xs font-semibold mb-1 ${mutedClass}`}>
+              <label
+                className={`block text-xs font-semibold mb-1 ${mutedClass}`}
+              >
                 Descrição (opcional)
               </label>
               <textarea
@@ -1455,59 +1481,15 @@ export function FreetingHomeDashboard() {
         </div>
       )}
 
-      {showAiNotesModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
-        >
-          <div className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <h3 className="text-lg font-bold">Anotações por IA</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAiNotesModal(false)}
-                aria-label="Fechar janela"
-                className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${subtleBoxClass}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              Durante suas reuniões, o assistente de IA registra os principais pontos discutidos, gera resumos em português e permite baixar a ata completa.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAiNotesModal(false)}
-                className={`h-11 px-4 rounded-xl text-sm font-semibold cursor-pointer ${subtleBoxClass}`}
-              >
-                Fechar
-              </button>
-              <button
-                type="button"
-                onClick={handleStartInstantMeeting}
-                className={`flex-1 sm:flex-none h-11 px-5 rounded-xl text-sm cursor-pointer ${primaryActionClass}`}
-              >
-                Iniciar reunião
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {showSecurityModal && (
         <div
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
         >
-          <div className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto animate-sheet-up ${cardClass}`}>
+          <div
+            className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto animate-sheet-up ${cardClass}`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#0D9488] shrink-0" />
@@ -1526,17 +1508,22 @@ export function FreetingHomeDashboard() {
               </button>
             </div>
             <p className={`text-xs leading-relaxed ${mutedClass}`}>
-              Em conformidade com a <strong>Lei nº 13.709/2018 (LGPD)</strong>, você participa de reuniões sem cadastro obrigatório e sem coleta de CPF, telefone ou e-mail.
+              Em conformidade com a <strong>Lei nº 13.709/2018 (LGPD)</strong>,
+              você participa de reuniões sem cadastro obrigatório e sem coleta
+              de CPF, telefone ou e-mail.
             </p>
 
-            <div className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}>
+            <div
+              className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}
+            >
               <label className="flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <div className="font-semibold">
                     Proteção Automática de Dados Pessoais (Art. 5º e Art. 46)
                   </div>
                   <div className={mutedClass}>
-                    Mascarar automaticamente CPFs, e-mails e telefones digitados no chat ou nas transcrições.
+                    Mascarar automaticamente CPFs, e-mails e telefones digitados
+                    no chat ou nas transcrições.
                   </div>
                 </div>
                 <input
@@ -1553,7 +1540,9 @@ export function FreetingHomeDashboard() {
               </label>
             </div>
 
-            <div className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}>
+            <div
+              className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}
+            >
               <div className="font-semibold">
                 Direitos do Titular dos Dados (Art. 18 da LGPD)
               </div>
@@ -1609,7 +1598,8 @@ export function FreetingHomeDashboard() {
           className={`fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-2xl w-[92%] rounded-2xl px-4 sm:px-5 py-3.5 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${cardClass}`}
         >
           <div className="leading-relaxed">
-            <strong>Privacidade & LGPD:</strong> O FREETING não coleta cadastro pessoal e mantém suas gravações exclusivamente no seu dispositivo.
+            <strong>Privacidade & LGPD:</strong> O FREETING não coleta cadastro
+            pessoal e mantém suas gravações exclusivamente no seu dispositivo.
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -1641,7 +1631,9 @@ export function FreetingHomeDashboard() {
           aria-modal="true"
           className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
         >
-          <div className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}>
+          <div
+            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold flex items-center gap-2">
                 <Settings className="w-5 h-5 text-[#0D9488]" />
@@ -1657,7 +1649,9 @@ export function FreetingHomeDashboard() {
               </button>
             </div>
             <div className="space-y-2.5 text-sm">
-              <div className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}>
+              <div
+                className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}
+              >
                 <Mic className="w-5 h-5 text-[#0D9488]" />
                 <div>
                   <div className="font-semibold">Microfone</div>
@@ -1666,7 +1660,9 @@ export function FreetingHomeDashboard() {
                   </div>
                 </div>
               </div>
-              <div className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}>
+              <div
+                className={`p-3.5 rounded-xl flex items-center gap-3 ${subtleBoxClass}`}
+              >
                 <Camera className="w-5 h-5 text-[#0D9488]" />
                 <div>
                   <div className="font-semibold">Vídeo</div>

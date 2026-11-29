@@ -6,7 +6,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "description": "FREETING — Plataforma de videoconferência com duração de reunião e gravação 100% ilimitadas",
+  "description": "FREETING — Frontend WebRTC P2P independente com reuniões e gravações locais sem limite de tempo",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -16,7 +16,6 @@
   "dependencies": {
     "lucide-react": "^1.16.0",
     "next": "^15.5.29",
-    "peerjs": "^1.5.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

@@ -43,7 +43,12 @@ html {
 
 body {
   margin: 0;
-  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family:
+    var(--font-sans),
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
   background-color: var(--app-bg);
   color: var(--app-ink);
   -webkit-font-smoothing: antialiased;
@@ -125,7 +130,8 @@ body {
 }
 
 @keyframes eqPulse {
-  0%, 100% {
+  0%,
+  100% {
     transform: scaleY(0.32);
   }
   50% {

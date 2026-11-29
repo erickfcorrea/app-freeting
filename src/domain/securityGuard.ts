@@ -104,7 +104,6 @@ export interface ValidatedMeetingInput {
   endTime: string;
   hostName: string;
   status: "SCHEDULED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
-  aiNotesEnabled: boolean;
   unlimitedRecordingEnabled: boolean;
   description: string;
 }
@@ -172,8 +171,6 @@ export function validateAndSanitizeMeetingInput(
     endTime: safeEndTime,
     hostName: safeHostName,
     status: safeStatus,
-    aiNotesEnabled:
-      typeof raw.aiNotesEnabled === "boolean" ? raw.aiNotesEnabled : true,
     unlimitedRecordingEnabled:
       typeof raw.unlimitedRecordingEnabled === "boolean"
         ? raw.unlimitedRecordingEnabled

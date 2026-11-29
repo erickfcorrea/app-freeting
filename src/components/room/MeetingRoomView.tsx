@@ -29,8 +29,6 @@ import {
   Copy,
   Check,
   X,
-  Sparkles,
-  ArrowUp,
   ChevronUp,
   ChevronLeft,
   ChevronRight,
@@ -85,11 +83,7 @@ import {
   FreetingWebRtcRoomEngine,
   pickAvatarColor,
 } from "@/services/webrtcRoomEngine";
-import {
-  AiAssistantResponse,
-  generateAiMeetingResponse,
-  exportMeetingMinutesMarkdown,
-} from "@/services/aiMeetingAssistant";
+import { exportMeetingMinutesMarkdown } from "@/domain/meetingMinutesExporter";
 import {
   loadLgpdConsent,
   saveLgpdConsent,
@@ -637,7 +631,7 @@ export function MeetingRoomView({
   const [showReactionBar, setShowReactionBar] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<
-    null | "people" | "chat" | "activities" | "security" | "ai"
+    null | "people" | "chat" | "activities" | "security"
   >(null);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
 
@@ -699,8 +693,6 @@ export function MeetingRoomView({
   const [chatDraft, setChatDraft] = useState("");
   const [captions, setCaptions] = useState<RoomCaptionEntry[]>([]);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [aiResponses, setAiResponses] = useState<AiAssistantResponse[]>([]);
 
   const [recordingSession, setRecordingSession] =
     useState<UnlimitedRecordingSession | null>(null);
@@ -1085,7 +1077,7 @@ export function MeetingRoomView({
     }, 2600);
   }, []);
 
-  // Connect WebRTC + PeerJS Engine whenever inside the active call
+  // Conecta o motor WebRTC P2P nativo W3C (api-freeting) ao entrar na chamada ativa
   useEffect(() => {
     if (inPreJoinLobby || isCallEnded) return;
 
@@ -1874,7 +1866,6 @@ export function MeetingRoomView({
     isCaptionsOnRef.current = next;
 
     if (next) {
-      saveLgpdConsent({ aiTranscriptionConsentGranted: true });
       const localSpeaker = displayName.trim() || "Você";
       const entry: RoomCaptionEntry = {
         id: `cap_${Date.now()}`,
@@ -2021,26 +2012,6 @@ export function MeetingRoomView({
     recordingSession,
   ]);
 
-  const handleSendAiPrompt = (e?: React.FormEvent, customPrompt?: string) => {
-    e?.preventDefault();
-    const query = (customPrompt ?? aiPrompt).trim();
-    if (!query) return;
-
-    const resp = generateAiMeetingResponse({
-      prompt: query,
-      roomCode,
-      elapsedFormatted: formatUnlimitedDuration(getElapsedCallSeconds()),
-      participants: participants.map((p) => p.name),
-      captions,
-      chatMessages,
-      lgpdMaskEnabled: lgpdAutoMask,
-    });
-    setAiResponses((prev) => [resp, ...prev]);
-    setAiPrompt("");
-    setActiveDrawer("ai");
-    showToast("Resumo da IA gerado com sucesso");
-  };
-
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatDraft.trim()) return;
@@ -2104,12 +2075,11 @@ export function MeetingRoomView({
       participants: participants.map((p) => p.name),
       captions,
       chatMessages,
-      aiNotes: aiResponses,
       lgpdMaskEnabled: lgpdAutoMask,
     });
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    triggerBlobDownload(blob, `ata-freeting-${roomCode}.md`);
-    showToast("Resumo da reunião exportado com proteção LGPD");
+    triggerBlobDownload(blob, `registro-freeting-${roomCode}.md`);
+    showToast("Registro da reunião exportado com proteção LGPD");
   };
 
   const handleClearSessionTracesLgpd = () => {
@@ -2118,12 +2088,11 @@ export function MeetingRoomView({
         id: `lgpd_clear_${Date.now()}`,
         senderId: "system",
         senderName: "Central LGPD",
-        text: "Histórico local de chat, legendas e anotações limpo pelo titular (Art. 18, VI da LGPD).",
+        text: "Histórico local de chat e legendas limpo pelo titular (Art. 18, VI da LGPD).",
         timestamp: getCurrentTimeLabel(),
       },
     ]);
     setCaptions([]);
-    setAiResponses([]);
     showToast("Dados efêmeros locais desta sessão foram eliminados (LGPD)");
   };
 
@@ -3182,8 +3151,7 @@ export function MeetingRoomView({
                   {activeDrawer === "people" &&
                     `Participantes (${participants.length})`}
                   {activeDrawer === "chat" && "Chat da reunião"}
-                  {activeDrawer === "ai" && "Assistente IA (Português)"}
-                  {activeDrawer === "activities" && "Gravações & Resumo"}
+                  {activeDrawer === "activities" && "Gravações & Transcrição"}
                   {activeDrawer === "security" &&
                     "Segurança, Rede & LGPD"}
                 </h3>
@@ -3339,60 +3307,6 @@ export function MeetingRoomView({
                         Enviar
                       </button>
                     </form>
-                  </div>
-                )}
-
-                {activeDrawer === "ai" && (
-                  <div className="space-y-3">
-                    <form onSubmit={handleSendAiPrompt} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={aiPrompt}
-                        onChange={(e) => setAiPrompt(e.target.value)}
-                        placeholder="Perguntar para IA da sala..."
-                        className="flex-1 bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
-                      />
-                      <button
-                        type="submit"
-                        className="h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 cursor-pointer"
-                      >
-                        Gerar
-                      </button>
-                    </form>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleSendAiPrompt(
-                            undefined,
-                            "Resuma a discussão até agora"
-                          )
-                        }
-                        className="bg-amber-500/15 hover:bg-amber-500/25 ring-1 ring-amber-400/35 text-amber-200 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                      >
-                        ✦ Resumir discussão
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleExportMarkdownMinutes}
-                        className="bg-emerald-500/15 hover:bg-emerald-500/25 ring-1 ring-emerald-400/35 text-emerald-300 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                      >
-                        ⬇ Baixar Ata (.MD)
-                      </button>
-                    </div>
-                    {aiResponses.map((res, idx) => (
-                      <div
-                        key={idx}
-                        className="bg-white/[0.04] ring-1 ring-white/10 rounded-xl p-3.5 space-y-2"
-                      >
-                        <div className="font-semibold text-amber-300">
-                          {res.title} ({res.generatedAt})
-                        </div>
-                        <pre className="whitespace-pre-wrap font-sans text-slate-200 leading-relaxed">
-                          {res.answer}
-                        </pre>
-                      </div>
-                    ))}
                   </div>
                 )}
 
@@ -3969,12 +3883,12 @@ export function MeetingRoomView({
                 type="button"
                 onClick={() => {
                   setShowMobileToolsSheet(false);
-                  setActiveDrawer("ai");
+                  handleCopyRoomLink();
                 }}
                 className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
               >
-                <Sparkles className="w-5 h-5 text-amber-400" />
-                <span>Ata com IA</span>
+                <Copy className="w-5 h-5 text-teal-400" />
+                <span>Copiar Link</span>
               </button>
 
               <button
@@ -4096,30 +4010,36 @@ export function MeetingRoomView({
         ref={toolbarContainerRef}
         className="hidden md:flex h-20 px-5 items-center justify-between gap-4 shrink-0 relative"
       >
-        {/* Left: AI Assistant Quick Prompt */}
-        <form
-          onSubmit={handleSendAiPrompt}
-          className="hidden lg:flex items-center bg-[#10141D]/95 hover:bg-[#151B27] ring-1 ring-white/10 rounded-2xl h-12 pl-3.5 pr-2 w-[290px] justify-between transition-colors"
-        >
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-            <input
-              type="text"
-              value={aiPrompt}
-              onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Pedir ata ou resumo à IA..."
-              aria-label="Pedir para IA em Português"
-              className="bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none w-full truncate"
-            />
+        {/* Left: Quick Room Link Copy Pill */}
+        <div className="hidden lg:flex items-center bg-[#151A23]/95 ring-1 ring-white/10 rounded-2xl h-12 px-3.5 gap-2.5 w-[260px] justify-between">
+          <div className="min-w-0">
+            <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
+              Sala ativa
+            </div>
+            <div className="font-mono-tabular text-xs font-bold text-teal-300 truncate">
+              {roomCode}
+            </div>
           </div>
           <button
-            type="submit"
-            aria-label="Enviar pergunta para IA"
-            className="w-8 h-8 rounded-xl bg-amber-400/20 hover:bg-amber-400 hover:text-slate-950 text-amber-300 flex items-center justify-center transition cursor-pointer shrink-0"
+            type="button"
+            onClick={handleCopyRoomLink}
+            title="Copiar link de convite"
+            aria-label="Copiar link de convite"
+            className="h-8 px-3 rounded-xl bg-white/[0.06] hover:bg-white/12 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
-            <ArrowUp className="w-3.5 h-3.5" />
+            {copiedLink ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-teal-400" />
+                <span>Copiado</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 text-teal-300" />
+                <span>Copiar</span>
+              </>
+            )}
           </button>
-        </form>
+        </div>
 
         {/* Center: Floating Acoustic Glass Control Dock (Universal Muscle Memory) */}
         <div

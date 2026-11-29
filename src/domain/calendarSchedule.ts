@@ -9,7 +9,6 @@ export interface ScheduledMeeting {
   endTime: string; // HH:mm or empty
   hostName: string;
   status: MeetingStatus;
-  aiNotesEnabled: boolean;
   unlimitedRecordingEnabled: boolean;
   description?: string;
 }

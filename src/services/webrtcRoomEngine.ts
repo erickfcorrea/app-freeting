@@ -1,5 +1,7 @@
-import type Peer from "peerjs";
-import type { DataConnection, MediaConnection } from "peerjs";
+import {
+  getApiEndpoint,
+  getSignalingWebSocketUrl,
+} from "@/config/apiClient";
 import {
   SlidingWindowRateLimiter,
   isPrototypeSafeObject,
@@ -8,7 +10,6 @@ import {
 
 export interface RoomParticipant {
   id: string;
-  peerJsId?: string;
   name: string;
   role: "HOST" | "PARTICIPANT";
   isLocal: boolean;
@@ -30,7 +31,6 @@ export interface RoomChatMessage {
   text: string;
   timestamp: string;
   isPinned?: boolean;
-  isAiNote?: boolean;
 }
 
 export interface RoomCaptionEntry {
@@ -112,25 +112,37 @@ const AVATAR_COLORS = [
   "#334155",
 ];
 
-/**
- * Multi-STUN + Public Free TURN Relay configuration so WebRTC RTP audio & video
- * traverse Home Wi-Fi, Ethernet, Corporate Firewalls, and Mobile 4G/5G CGNAT reliably.
- */
-const RTC_ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "stun:stun2.l.google.com:19302" },
-  { urls: "stun:stun.cloudflare.com:3478" },
-  {
-    urls: [
-      "turn:openrelay.metered.ca:80",
-      "turn:openrelay.metered.ca:443",
-      "turn:openrelay.metered.ca:443?transport=tcp",
-    ],
-    username: "openrelayproject",
-    credential: "openrelayproject",
-  },
-];
+function buildNeutralIceServers(): RTCIceServer[] {
+  const customTurn = (process.env.NEXT_PUBLIC_TURN_URL || "").trim();
+  const customUser = (process.env.NEXT_PUBLIC_TURN_USER || "").trim();
+  const customPass = (process.env.NEXT_PUBLIC_TURN_PASS || "").trim();
+
+  const servers: RTCIceServer[] = [
+    // STUN padrão aberto RFC 5389 (Cloudflare Anycast — zero servidores do Google)
+    { urls: "stun:stun.cloudflare.com:3478" },
+    {
+      urls: [
+        "turn:openrelay.metered.ca:80",
+        "turn:openrelay.metered.ca:443",
+        "turn:openrelay.metered.ca:443?transport=tcp",
+      ],
+      username: "openrelayproject",
+      credential: "openrelayproject",
+    },
+  ];
+
+  if (customTurn) {
+    servers.unshift({
+      urls: customTurn,
+      ...(customUser ? { username: customUser } : {}),
+      ...(customPass ? { credential: customPass } : {}),
+    });
+  }
+
+  return servers;
+}
+
+const RTC_ICE_SERVERS: RTCIceServer[] = buildNeutralIceServers();
 
 export function pickAvatarColor(seed: string): string {
   let hash = 0;
@@ -140,25 +152,13 @@ export function pickAvatarColor(seed: string): string {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
-function getDeterministicHostPeerId(roomCode: string): string {
-  const clean = roomCode.trim().toLowerCase().replace(/[^a-z0-9]/g, "-");
-  return `freeting-v3-host-${clean}`;
-}
-
-function getGuestPeerId(roomCode: string, localId: string): string {
-  const cleanRoom = roomCode.trim().toLowerCase().replace(/[^a-z0-9]/g, "-");
-  const cleanLocal = localId.replace(/[^a-z0-9]/gi, "");
-  return `freeting-v3-guest-${cleanRoom}-${cleanLocal}`;
-}
-
 /**
- * Dual-Transport Multi-Peer WebRTC Engine (Desktop <-> Mobile Hardened):
- * 1. Maintains a unified persistent 2-track [audio, video] outbound stream so initial
- *    SDP offers/answers ALWAYS negotiate sendrecv audio + video transceivers.
- * 2. Uses transceiver-indexed RTCRtpSender.replaceTrack() for <20ms glitch-free
- *    microphone unmute/mute, camera toggle, mobile front/rear camera flip, and screen share.
- * 3. Prevents PeerJS MediaConnection glare (deterministic single caller per pair)
- *    and automatically recovers stalled/failed ICE connections across Wi-Fi & 4G/5G.
+ * Motor WebRTC P2P Nativo W3C (100% Próprio — Zero PeerJS / Zero APIs do Google):
+ * 1. Sinalização própria via `api-freeting` (WebSocket `/ws` com fallback automático HTTP `/api/signaling/*`)
+ *    + `BroadcastChannel` local para abas no mesmo dispositivo.
+ * 2. Conexão de mídia direta entre navegadores (`RTCPeerConnection` criptografado com DTLS-SRTP).
+ * 3. Stream bidirecional persistente `[audio, video]` + troca instantânea de faixas com `RTCRtpTransceiver.sender.replaceTrack()`.
+ * 4. Buffer de candidatos ICE prematuros (`pendingIceByPeer`) + negociação livre de colisão (`Perfect Negotiation`).
  */
 export class FreetingWebRtcRoomEngine {
   private roomCode: string;
@@ -171,20 +171,23 @@ export class FreetingWebRtcRoomEngine {
   >();
   private roomLocked = false;
   private ipRelayPrivacyMode = false;
-  private peerRateLimiter = new SlidingWindowRateLimiter(45, 2000);
+  private signalRateLimiter = new SlidingWindowRateLimiter(80, 2000);
 
-  // Transport 1: BroadcastChannel (Same-browser tabs)
+  // Transporte 1: Servidor Próprio `api-freeting` (WebSocket /ws ou Fallback HTTP /api/signaling)
+  private signalingSocket: WebSocket | null = null;
+  private signalingMode: "ws" | "http" | "local-only" = "local-only";
+  private httpPollTimer: ReturnType<typeof setInterval> | null = null;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Transporte 2: BroadcastChannel (Abas no mesmo navegador / desenvolvimento offline)
   private channel: BroadcastChannel | null = null;
-  private localPeerConnections = new Map<string, RTCPeerConnection>();
 
-  // Transport 2: PeerJS (Cross-browser, Desktop <-> Mobile, Wi-Fi <-> 4G/5G)
-  private peerInstance: Peer | null = null;
-  private dataConnections = new Map<string, DataConnection>();
-  private mediaConnections = new Map<string, MediaConnection>();
-  private reconnectTimer: ReturnType<typeof setInterval> | null = null;
-  private isActingHost = false;
+  // Conexões P2P W3C RTCPeerConnection diretas por participante remoto
+  private peerConnections = new Map<string, RTCPeerConnection>();
+  private pendingIceByPeer = new Map<string, RTCIceCandidateInit[]>();
+  private makingOfferForPeer = new Set<string>();
 
-  // Media Tracks & Persistent Fallback Generators (never GC'd during call)
+  // Faixas locais e geradores silenciosos/pretos de fallback para manter m-lines simétricas
   private localStream: MediaStream | null = null;
   private dummyAudioCtx: AudioContext | null = null;
   private dummyAudioOsc: OscillatorNode | null = null;
@@ -210,10 +213,6 @@ export class FreetingWebRtcRoomEngine {
     this.onRoleResolvedCallback = options.onRoleResolved;
   }
 
-  /**
-   * Ensures we always have both a fallback silent audio track and a 2x2 black canvas video track
-   * so every WebRTC PeerConnection negotiates BOTH m=audio and m=video transceivers upfront.
-   */
   private ensureFallbackTracks(): void {
     if (typeof document === "undefined" || typeof window === "undefined") return;
 
@@ -224,7 +223,7 @@ export class FreetingWebRtcRoomEngine {
         canvas.height = 4;
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          ctx.fillStyle = "#131314";
+          ctx.fillStyle = "#0D1016";
           ctx.fillRect(0, 0, 4, 4);
         }
         const vStream = canvas.captureStream(1);
@@ -248,7 +247,7 @@ export class FreetingWebRtcRoomEngine {
           const ctx = new AudioCtx();
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-          gain.gain.value = 0; // 100% digital silence
+          gain.gain.value = 0;
           const dest = ctx.createMediaStreamDestination();
           osc.connect(gain);
           gain.connect(dest);
@@ -286,10 +285,6 @@ export class FreetingWebRtcRoomEngine {
     return this.dummyVideoTrack;
   }
 
-  /**
-   * Builds a fresh MediaStream containing BOTH [activeAudioTrack, activeVideoTrack]
-   * so SDP Offer/Answer m-lines are 100% symmetric between Desktop and Mobile.
-   */
   private buildUnifiedOutboundStream(): MediaStream {
     const composite = new MediaStream();
     const audioTrack = this.getActiveAudioTrack();
@@ -300,20 +295,11 @@ export class FreetingWebRtcRoomEngine {
   }
 
   /**
-   * Deterministic rule to avoid glare (two peers calling each other simultaneously):
-   * - Between Host and Guest: Guest ALWAYS initiates the PeerJS MediaConnection to Host; Host answers.
-   * - Between two Guests in a 3+ mesh: Guest with lexicographically smaller peerJsId initiates.
+   * Regra determinística anti-colisão: apenas o par cujo `id` é lexicograficamente menor
+   * dispara a Oferta SDP inicial (`createOffer`), evitando colisão simultânea.
    */
-  private shouldInitiatePeerJsMediaCall(remotePeerJsId: string): boolean {
-    if (!this.peerInstance) return false;
-    const hostPeerId = getDeterministicHostPeerId(this.roomCode);
-    if (this.isActingHost) {
-      return false;
-    }
-    if (remotePeerJsId === hostPeerId) {
-      return true;
-    }
-    return this.peerInstance.id < remotePeerJsId;
+  private isDeterministicOfferInitiator(remotePeerId: string): boolean {
+    return this.localId < remotePeerId;
   }
 
   public connect(
@@ -330,7 +316,7 @@ export class FreetingWebRtcRoomEngine {
 
     this.ensureFallbackTracks();
     this.initBroadcastChannel();
-    this.initPeerJsNetwork(preferHostRole);
+    this.initSelfOwnedSignaling(preferHostRole);
   }
 
   private initBroadcastChannel(): void {
@@ -339,10 +325,12 @@ export class FreetingWebRtcRoomEngine {
     this.channel = new BroadcastChannel(`freeting_room_${this.roomCode}`);
     this.channel.onmessage = async (event: MessageEvent<unknown>) => {
       if (this.isDisconnecting) return;
+      // Quando conectado ao servidor `api-freeting`, ele já coordena todos os peers
+      if (this.signalingMode === "ws" || this.signalingMode === "http") return;
+
       const sanitized = this.sanitizeIncomingSignal(event.data);
       if (!sanitized) return;
-
-      await this.handleIncomingSignal(sanitized, "broadcast");
+      await this.handleIncomingSignal(sanitized);
     };
 
     if (this.localParticipantMeta) {
@@ -354,382 +342,447 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
-  private async initPeerJsNetwork(preferHostRole: boolean): Promise<void> {
+  /**
+   * Conecta ao servidor próprio `api-freeting` via WebSocket `/ws`.
+   * Caso WebSocket esteja bloqueado na rede, faz fallback transparente para HTTP `/api/signaling/*`.
+   */
+  private initSelfOwnedSignaling(preferHostRole: boolean): void {
     if (typeof window === "undefined") return;
+
     try {
-      const PeerModule = await import("peerjs");
-      const PeerClass = PeerModule.default || PeerModule.Peer;
-      if (!PeerClass || this.isDisconnecting) return;
+      const wsUrl = getSignalingWebSocketUrl();
+      const ws = new WebSocket(wsUrl);
+      let opened = false;
 
-      const hostPeerId = getDeterministicHostPeerId(this.roomCode);
-      const guestPeerId = getGuestPeerId(this.roomCode, this.localId);
-      const initialCandidateId = preferHostRole ? hostPeerId : guestPeerId;
+      const fallbackTimeout = setTimeout(() => {
+        if (!opened && !this.isDisconnecting) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          this.initHttpSignalingFallback(preferHostRole);
+        }
+      }, 3500);
 
-      const peer = new PeerClass(initialCandidateId, {
-        debug: 0,
-        config: {
-          iceServers: RTC_ICE_SERVERS,
-          iceCandidatePoolSize: 4,
-          ...(this.ipRelayPrivacyMode
-            ? { iceTransportPolicy: "relay" as RTCIceTransportPolicy }
-            : {}),
-        },
-      });
-
-      peer.on("open", (openedId: string) => {
+      ws.onopen = () => {
         if (this.isDisconnecting) {
-          peer.destroy();
+          clearTimeout(fallbackTimeout);
+          ws.close();
           return;
         }
-        this.peerInstance = peer;
-        this.isActingHost = openedId === hostPeerId;
+        opened = true;
+        clearTimeout(fallbackTimeout);
+        this.signalingSocket = ws;
+        this.signalingMode = "ws";
+        this.stopHttpPolling();
 
-        if (this.localParticipantMeta) {
-          const resolvedRole: "HOST" | "PARTICIPANT" = this.isActingHost
-            ? "HOST"
-            : "PARTICIPANT";
-          this.localParticipantMeta = {
-            ...this.localParticipantMeta,
-            peerJsId: openedId,
-            role: resolvedRole,
-          };
-          this.knownRoster.set(this.localId, this.localParticipantMeta);
-          this.onRoleResolvedCallback?.(resolvedRole);
-        }
+        ws.send(
+          JSON.stringify({
+            action: "JOIN_ROOM",
+            roomCode: this.roomCode,
+            preferHost: preferHostRole,
+            participant: this.localParticipantMeta,
+          })
+        );
+      };
 
-        if (!this.isActingHost) {
-          this.connectToRemotePeerJs(hostPeerId);
-        }
+      ws.onmessage = async (ev) => {
+        if (this.isDisconnecting || typeof ev.data !== "string") return;
+        try {
+          const parsed: unknown = JSON.parse(ev.data);
+          if (!isPrototypeSafeObject(parsed)) return;
 
-        // Periodic health & auto-reconnect heartbeat (every 3s) for cross-network stability
-        if (this.reconnectTimer) clearInterval(this.reconnectTimer);
-        this.reconnectTimer = setInterval(() => {
-          if (this.isDisconnecting || !this.peerInstance) return;
-
-          if (!this.isActingHost && !this.dataConnections.has(hostPeerId)) {
-            this.connectToRemotePeerJs(hostPeerId);
-          }
-
-          // Ensure every open DataConnection also has a healthy MediaConnection
-          this.dataConnections.forEach((conn, remotePeerJsId) => {
-            if (!conn.open) return;
-            const existingCall = this.mediaConnections.get(remotePeerJsId);
-            const iceState = existingCall?.peerConnection?.iceConnectionState;
-            const isBroken =
-              iceState === "failed" ||
-              iceState === "closed" ||
-              (!existingCall && this.shouldInitiatePeerJsMediaCall(remotePeerJsId));
-
-            if (isBroken) {
-              if (existingCall) {
-                try {
-                  existingCall.close();
-                } catch {
-                  // ignore
+          if (parsed.type === "JOIN_ACK") {
+            const resolvedRole: "HOST" | "PARTICIPANT" =
+              parsed.role === "HOST" ? "HOST" : "PARTICIPANT";
+            if (this.localParticipantMeta) {
+              this.localParticipantMeta = {
+                ...this.localParticipantMeta,
+                role: resolvedRole,
+              };
+              this.knownRoster.set(this.localId, this.localParticipantMeta);
+              this.onRoleResolvedCallback?.(resolvedRole);
+            }
+            if (typeof parsed.roomLocked === "boolean") {
+              this.roomLocked = parsed.roomLocked;
+              this.onSignalCallback({
+                type: "ROOM_LOCK_STATE",
+                locked: parsed.roomLocked,
+              });
+            }
+            if (Array.isArray(parsed.participants)) {
+              for (const rawPeer of parsed.participants) {
+                const wrapped = this.sanitizeIncomingSignal({
+                  type: "PEER_ANNOUNCE",
+                  participant: rawPeer,
+                  isReply: true,
+                });
+                if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
+                  await this.registerRemoteParticipantAndNegotiate(
+                    wrapped.participant
+                  );
                 }
-                this.mediaConnections.delete(remotePeerJsId);
-              }
-              if (this.shouldInitiatePeerJsMediaCall(remotePeerJsId)) {
-                this.initiatePeerJsMediaCall(remotePeerJsId);
               }
             }
-          });
-        }, 3000);
-      });
-
-      peer.on("connection", (conn: DataConnection) => {
-        this.setupDataConnection(conn);
-      });
-
-      peer.on("call", (call: MediaConnection) => {
-        if (this.isDisconnecting) {
-          call.close();
-          return;
-        }
-        // Anti-Zoombombing: reject media calls from unknown peers while room is locked by Host
-        if (this.isActingHost && this.roomLocked) {
-          const isAlreadyInRoom = Array.from(this.knownRoster.values()).some(
-            (p) => p.peerJsId === call.peer
-          );
-          if (!isAlreadyInRoom) {
-            call.close();
             return;
           }
-        }
-        const answerStream = this.buildUnifiedOutboundStream();
-        call.answer(answerStream);
-        this.setupMediaConnection(call);
-        // Sync real tracks immediately after answer in case tracks were toggled right as call arrived
-        setTimeout(() => this.syncTracksOnPeerConnection(call.peerConnection), 150);
-      });
 
-      peer.on("error", (err: { type?: string }) => {
-        if (err && err.type === "unavailable-id" && preferHostRole) {
-          try {
-            peer.destroy();
-          } catch {
-            // ignore
+          const sanitized = this.sanitizeIncomingSignal(parsed);
+          if (sanitized) {
+            await this.handleIncomingSignal(sanitized);
           }
-          if (!this.isDisconnecting) {
-            this.initPeerJsNetwork(false);
-          }
-        }
-      });
-
-      peer.on("disconnected", () => {
-        if (!this.isDisconnecting && !peer.destroyed) {
-          try {
-            peer.reconnect();
-          } catch {
-            // ignore
-          }
-        }
-      });
-    } catch {
-      // PeerJS unavailable offline; BroadcastChannel remains active
-    }
-  }
-
-  private connectToRemotePeerJs(remotePeerJsId: string): void {
-    if (
-      !this.peerInstance ||
-      this.isDisconnecting ||
-      remotePeerJsId === this.peerInstance.id ||
-      this.dataConnections.has(remotePeerJsId)
-    ) {
-      return;
-    }
-
-    try {
-      const conn = this.peerInstance.connect(remotePeerJsId, {
-        reliable: true,
-      });
-      this.setupDataConnection(conn);
-    } catch {
-      // ignore connection error
-    }
-  }
-
-  private initiatePeerJsMediaCall(remotePeerJsId: string): void {
-    if (
-      !this.peerInstance ||
-      this.isDisconnecting ||
-      remotePeerJsId === this.peerInstance.id
-    ) {
-      return;
-    }
-
-    const existing = this.mediaConnections.get(remotePeerJsId);
-    if (existing) {
-      const state = existing.peerConnection?.iceConnectionState;
-      if (state && state !== "failed" && state !== "closed") {
-        this.syncTracksOnPeerConnection(existing.peerConnection);
-        return;
-      }
-      try {
-        existing.close();
-      } catch {
-        // ignore
-      }
-      this.mediaConnections.delete(remotePeerJsId);
-    }
-
-    try {
-      const outbound = this.buildUnifiedOutboundStream();
-      const call = this.peerInstance.call(remotePeerJsId, outbound, {
-        metadata: { senderId: this.localId },
-      });
-      if (call) {
-        this.setupMediaConnection(call);
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  private setupDataConnection(conn: DataConnection): void {
-    conn.on("open", () => {
-      if (this.isDisconnecting) {
-        conn.close();
-        return;
-      }
-
-      // Anti-Zoombombing: enforce room lock on newly arriving PeerJS connections
-      if (this.isActingHost && this.roomLocked) {
-        const isKnownPeer = Array.from(this.knownRoster.values()).some(
-          (p) => p.peerJsId === conn.peer
-        );
-        if (!isKnownPeer) {
-          try {
-            conn.send({
-              type: "ROOM_LOCKED_REJECT",
-              reason: "Esta sala está trancada pelo organizador.",
-            } satisfies RoomSignalPayload);
-          } catch {
-            // ignore
-          }
-          setTimeout(() => {
-            try {
-              conn.close();
-            } catch {
-              // ignore
-            }
-          }, 250);
-          return;
-        }
-      }
-
-      this.dataConnections.set(conn.peer, conn);
-
-      if (this.localParticipantMeta) {
-        conn.send({
-          type: "PEER_ANNOUNCE",
-          participant: this.localParticipantMeta,
-          isReply: false,
-        } satisfies RoomSignalPayload);
-      }
-
-      if (this.isActingHost) {
-        conn.send({
-          type: "ROSTER_SYNC",
-          participants: Array.from(this.knownRoster.values()),
-          roomLocked: this.roomLocked,
-        } satisfies RoomSignalPayload);
-      }
-
-      // Initiate MediaConnection AFTER DataConnection is open so PEER_ANNOUNCE arrives first!
-      if (this.shouldInitiatePeerJsMediaCall(conn.peer)) {
-        this.initiatePeerJsMediaCall(conn.peer);
-      }
-    });
-
-    conn.on("data", async (raw: unknown) => {
-      if (this.isDisconnecting || !isPrototypeSafeObject(raw)) return;
-
-      // Anti-DoS Rate Limiter & DataChannel Backpressure Guard
-      if (!this.peerRateLimiter.allow(conn.peer)) {
-        try {
-          conn.close();
         } catch {
-          // ignore
-        }
-        return;
-      }
-      if (conn.dataChannel && conn.dataChannel.bufferedAmount > 524_288) {
-        try {
-          conn.close();
-        } catch {
-          // ignore
-        }
-        return;
-      }
-
-      const sanitized = this.sanitizeIncomingSignal(raw);
-      if (!sanitized) return;
-      await this.handleIncomingSignal(sanitized, "peerjs", conn.peer);
-    });
-
-    conn.on("close", () => {
-      this.dataConnections.delete(conn.peer);
-      const mediaCall = this.mediaConnections.get(conn.peer);
-      if (mediaCall) {
-        try {
-          mediaCall.close();
-        } catch {
-          // ignore
-        }
-        this.mediaConnections.delete(conn.peer);
-      }
-      for (const [pid, meta] of this.knownRoster.entries()) {
-        if (meta.peerJsId === conn.peer && pid !== this.localId) {
-          this.knownRoster.delete(pid);
-          this.onSignalCallback({ type: "PEER_LEAVE", participantId: pid });
-          if (this.isActingHost) {
-            this.sendToAllPeerJs({ type: "PEER_LEAVE", participantId: pid });
-          }
-        }
-      }
-    });
-  }
-
-  private resolveParticipantIdByPeerJsId(
-    remotePeerJsId: string,
-    metadataSenderId?: unknown
-  ): string | null {
-    for (const [pid, meta] of this.knownRoster.entries()) {
-      if (meta.peerJsId === remotePeerJsId) {
-        return pid;
-      }
-    }
-    if (typeof metadataSenderId === "string" && metadataSenderId) {
-      return metadataSenderId;
-    }
-    return null;
-  }
-
-  private setupMediaConnection(call: MediaConnection): void {
-    const previous = this.mediaConnections.get(call.peer);
-    if (previous && previous !== call) {
-      try {
-        previous.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.mediaConnections.set(call.peer, call);
-
-    const pc = call.peerConnection;
-    if (pc) {
-      pc.oniceconnectionstatechange = () => {
-        if (this.isDisconnecting) return;
-        if (pc.iceConnectionState === "failed") {
-          try {
-            pc.restartIce?.();
-          } catch {
-            // ignore
-          }
+          // ignore malformed packet
         }
       };
-    }
 
-    call.on("stream", (remoteStream: MediaStream) => {
-      if (this.isDisconnecting) return;
-      const matchedId = this.resolveParticipantIdByPeerJsId(
-        call.peer,
-        call.metadata?.senderId
-      );
-      if (matchedId) {
-        this.onRemoteStreamCallback(matchedId, remoteStream);
-      } else {
-        // Retry matching if stream arrived a few ms before PEER_ANNOUNCE
-        let attempts = 0;
-        const retryTimer = setInterval(() => {
-          attempts++;
-          const resolved = this.resolveParticipantIdByPeerJsId(
-            call.peer,
-            call.metadata?.senderId
-          );
-          if (resolved || attempts >= 10 || this.isDisconnecting) {
-            clearInterval(retryTimer);
-            if (resolved && !this.isDisconnecting) {
-              this.onRemoteStreamCallback(resolved, remoteStream);
+      ws.onerror = () => {
+        if (!opened && !this.isDisconnecting) {
+          clearTimeout(fallbackTimeout);
+          this.initHttpSignalingFallback(preferHostRole);
+        }
+      };
+
+      ws.onclose = () => {
+        if (this.signalingSocket === ws) {
+          this.signalingSocket = null;
+        }
+        if (!this.isDisconnecting && opened) {
+          this.signalingMode = "local-only";
+          this.wsReconnectTimer = setTimeout(() => {
+            if (!this.isDisconnecting) {
+              this.initSelfOwnedSignaling(preferHostRole);
             }
-          }
-        }, 250);
-      }
-    });
-
-    call.on("close", () => {
-      if (this.mediaConnections.get(call.peer) === call) {
-        this.mediaConnections.delete(call.peer);
-      }
-    });
+          }, 2500);
+        }
+      };
+    } catch {
+      this.initHttpSignalingFallback(preferHostRole);
+    }
   }
 
-  /**
-   * Uses RTCRtpTransceivers (falling back to getSenders) so even if a track previously
-   * ended or was null, we ALWAYS replace the exact audio & video sender tracks cleanly.
-   */
+  private async initHttpSignalingFallback(preferHostRole: boolean): Promise<void> {
+    if (this.isDisconnecting || this.signalingMode === "ws") return;
+
+    try {
+      const res = await fetch(getApiEndpoint("/api/signaling/join"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomCode: this.roomCode,
+          preferHost: preferHostRole,
+          participant: this.localParticipantMeta,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        if (data?.code === "ROOM_LOCKED") {
+          this.onSignalCallback({
+            type: "ROOM_LOCKED_REJECT",
+            reason: data.error || "Sala trancada pelo organizador.",
+          });
+        }
+        return;
+      }
+
+      this.signalingMode = "http";
+      const resolvedRole: "HOST" | "PARTICIPANT" =
+        data.role === "HOST" ? "HOST" : "PARTICIPANT";
+      if (this.localParticipantMeta) {
+        this.localParticipantMeta = {
+          ...this.localParticipantMeta,
+          role: resolvedRole,
+        };
+        this.knownRoster.set(this.localId, this.localParticipantMeta);
+        this.onRoleResolvedCallback?.(resolvedRole);
+      }
+
+      if (Array.isArray(data.participants)) {
+        for (const rawPeer of data.participants) {
+          const wrapped = this.sanitizeIncomingSignal({
+            type: "PEER_ANNOUNCE",
+            participant: rawPeer,
+            isReply: true,
+          });
+          if (wrapped && wrapped.type === "PEER_ANNOUNCE") {
+            await this.registerRemoteParticipantAndNegotiate(
+              wrapped.participant
+            );
+          }
+        }
+      }
+
+      this.stopHttpPolling();
+      this.httpPollTimer = setInterval(async () => {
+        if (this.isDisconnecting || this.signalingMode !== "http") return;
+        try {
+          const pollUrl = `${getApiEndpoint(
+            "/api/signaling/poll"
+          )}?roomCode=${encodeURIComponent(
+            this.roomCode
+          )}&peerId=${encodeURIComponent(this.localId)}`;
+          const pollRes = await fetch(pollUrl, { cache: "no-store" });
+          if (!pollRes.ok) return;
+          const pollJson = await pollRes.json();
+          if (Array.isArray(pollJson.messages)) {
+            for (const msg of pollJson.messages) {
+              const sanitized = this.sanitizeIncomingSignal(msg);
+              if (sanitized) {
+                await this.handleIncomingSignal(sanitized);
+              }
+            }
+          }
+        } catch {
+          // ignore transient network hiccup
+        }
+      }, 900);
+    } catch {
+      // Sem backend acessível no momento; BroadcastChannel local permanece ativo
+      this.signalingMode = "local-only";
+    }
+  }
+
+  private stopHttpPolling(): void {
+    if (this.httpPollTimer) {
+      clearInterval(this.httpPollTimer);
+      this.httpPollTimer = null;
+    }
+  }
+
+  private sendSignalToServer(payload: RoomSignalPayload): void {
+    if (
+      this.signalingMode === "ws" &&
+      this.signalingSocket &&
+      this.signalingSocket.readyState === WebSocket.OPEN
+    ) {
+      try {
+        this.signalingSocket.send(
+          JSON.stringify({
+            action: "SIGNAL",
+            signal: payload,
+          })
+        );
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (this.signalingMode === "http") {
+      fetch(getApiEndpoint("/api/signaling/send"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomCode: this.roomCode,
+          peerId: this.localId,
+          signal: payload,
+        }),
+      }).catch(() => {});
+    }
+  }
+
+  private dispatchSignal(payload: RoomSignalPayload): void {
+    if (this.signalingMode === "ws" || this.signalingMode === "http") {
+      this.sendSignalToServer(payload);
+    } else {
+      this.broadcastLocalChannel(payload);
+    }
+  }
+
+  private async registerRemoteParticipantAndNegotiate(
+    participant: Omit<RoomParticipant, "stream" | "isLocal">
+  ): Promise<void> {
+    if (participant.id === this.localId) return;
+    this.knownRoster.set(participant.id, participant);
+    this.onSignalCallback({
+      type: "PEER_ANNOUNCE",
+      participant,
+      isReply: true,
+    });
+
+    await this.ensurePeerConnection(
+      participant.id,
+      this.isDeterministicOfferInitiator(participant.id)
+    );
+  }
+
+  private async ensurePeerConnection(
+    remotePeerId: string,
+    shouldCreateOffer: boolean
+  ): Promise<RTCPeerConnection | null> {
+    if (typeof window === "undefined" || !("RTCPeerConnection" in window)) {
+      return null;
+    }
+
+    const existing = this.peerConnections.get(remotePeerId);
+    if (existing && existing.signalingState !== "closed") {
+      this.syncTracksOnPeerConnection(existing);
+      return existing;
+    }
+
+    const pc = new RTCPeerConnection({
+      iceServers: RTC_ICE_SERVERS,
+      iceCandidatePoolSize: 4,
+      ...(this.ipRelayPrivacyMode
+        ? { iceTransportPolicy: "relay" as RTCIceTransportPolicy }
+        : {}),
+    });
+    this.peerConnections.set(remotePeerId, pc);
+
+    const outbound = this.buildUnifiedOutboundStream();
+    outbound.getTracks().forEach((track) => {
+      pc.addTrack(track, outbound);
+    });
+    this.applyAdaptivePeerQoS(pc);
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && !this.isDisconnecting) {
+        this.dispatchSignal({
+          type: "WEBRTC_ICE",
+          fromId: this.localId,
+          toId: remotePeerId,
+          candidate: ev.candidate.toJSON(),
+        });
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (this.isDisconnecting) return;
+      if (pc.iceConnectionState === "failed") {
+        try {
+          pc.restartIce?.();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      if (this.isDisconnecting) return;
+      if (ev.streams && ev.streams[0]) {
+        this.onRemoteStreamCallback(remotePeerId, ev.streams[0]);
+      } else {
+        const currentPeer = this.knownRoster.get(remotePeerId);
+        const stream = new MediaStream([ev.track]);
+        if (currentPeer) {
+          this.onRemoteStreamCallback(remotePeerId, stream);
+        }
+      }
+    };
+
+    if (shouldCreateOffer) {
+      await this.negotiateOfferWithPeer(remotePeerId, pc);
+    }
+
+    return pc;
+  }
+
+  private async negotiateOfferWithPeer(
+    remotePeerId: string,
+    pc: RTCPeerConnection
+  ): Promise<void> {
+    if (this.makingOfferForPeer.has(remotePeerId)) return;
+    try {
+      this.makingOfferForPeer.add(remotePeerId);
+      const offer = await pc.createOffer();
+      if (pc.signalingState !== "stable") return;
+      await pc.setLocalDescription(offer);
+      if (pc.localDescription) {
+        this.dispatchSignal({
+          type: "WEBRTC_SDP",
+          fromId: this.localId,
+          toId: remotePeerId,
+          description: {
+            type: pc.localDescription.type,
+            sdp: pc.localDescription.sdp,
+          },
+        });
+      }
+    } catch {
+      // ignore negotiation race
+    } finally {
+      this.makingOfferForPeer.delete(remotePeerId);
+    }
+  }
+
+  private async handleRemoteSdp(
+    fromId: string,
+    description: RTCSessionDescriptionInit
+  ): Promise<void> {
+    const pc = await this.ensurePeerConnection(fromId, false);
+    if (!pc) return;
+
+    const isPolite = this.localId > fromId;
+    const offerCollision =
+      description.type === "offer" &&
+      (this.makingOfferForPeer.has(fromId) || pc.signalingState !== "stable");
+
+    if (offerCollision && !isPolite) {
+      return;
+    }
+
+    try {
+      if (offerCollision) {
+        await pc.setLocalDescription({ type: "rollback" });
+      }
+      await pc.setRemoteDescription(new RTCSessionDescription(description));
+
+      // Drena candidatos ICE que chegaram antes do SDP remoto ser aplicado
+      const queued = this.pendingIceByPeer.get(fromId);
+      if (queued && queued.length > 0) {
+        this.pendingIceByPeer.delete(fromId);
+        for (const cand of queued) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (description.type === "offer") {
+        this.syncTracksOnPeerConnection(pc);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (pc.localDescription) {
+          this.dispatchSignal({
+            type: "WEBRTC_SDP",
+            fromId: this.localId,
+            toId: fromId,
+            description: {
+              type: pc.localDescription.type,
+              sdp: pc.localDescription.sdp,
+            },
+          });
+        }
+      }
+    } catch {
+      // ignore malformed SDP
+    }
+  }
+
+  private async handleRemoteIce(
+    fromId: string,
+    candidate: RTCIceCandidateInit
+  ): Promise<void> {
+    const pc = this.peerConnections.get(fromId);
+    if (!pc || !pc.remoteDescription || !pc.remoteDescription.type) {
+      const list = this.pendingIceByPeer.get(fromId) || [];
+      if (list.length < 60) {
+        list.push(candidate);
+        this.pendingIceByPeer.set(fromId, list);
+      }
+      return;
+    }
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // ignore stale ICE candidate
+    }
+  }
+
   private syncTracksOnPeerConnection(
     pc: RTCPeerConnection | null | undefined
   ): boolean {
@@ -793,25 +846,25 @@ export class FreetingWebRtcRoomEngine {
     return needsRenegotiation;
   }
 
-  /**
-   * Dynamically tunes WebRTC RTP sender bitrates, framerates, resolution scaling, and
-   * audio network priority based on active room size and screen-sharing state so rooms
-   * with many participants + screen share remain smooth and voice never drops.
-   */
   private applyAdaptivePeerQoS(pc: RTCPeerConnection | null | undefined): void {
-    if (!pc || pc.signalingState === "closed" || typeof pc.getSenders !== "function") {
+    if (
+      !pc ||
+      pc.signalingState === "closed" ||
+      typeof pc.getSenders !== "function"
+    ) {
       return;
     }
 
     const totalPeers = Math.max(1, this.knownRoster.size);
-    const isSharingScreen = Boolean(this.localParticipantMeta?.isScreenSharing);
+    const isSharingScreen = Boolean(
+      this.localParticipantMeta?.isScreenSharing
+    );
 
     let maxVideoBitrate = 1_400_000;
     let maxVideoFramerate = 30;
     let scaleDown = 1;
 
     if (isSharingScreen) {
-      // Prioritize crisp text readability at efficient framerate during screen sharing
       maxVideoBitrate = totalPeers >= 8 ? 1_200_000 : 1_800_000;
       maxVideoFramerate = 15;
       scaleDown = 1;
@@ -866,24 +919,20 @@ export class FreetingWebRtcRoomEngine {
         }
         sender.setParameters(params).catch(() => {});
       } catch {
-        // ignore browser-specific parameter constraints
+        // ignore browser-specific constraints
       }
     });
   }
 
   public refreshAllPeersQoS(): void {
-    this.localPeerConnections.forEach((pc) => this.applyAdaptivePeerQoS(pc));
-    this.mediaConnections.forEach((call) =>
-      this.applyAdaptivePeerQoS(call.peerConnection)
-    );
+    this.peerConnections.forEach((pc) => this.applyAdaptivePeerQoS(pc));
   }
 
-  /**
-   * Valida esquema, tamanhos máximos e caracteres de todo pacote recebido via P2P DataChannel / BroadcastChannel,
-   * bloqueando payloads malformados, Prototype Pollution, XSS e pacotes gigantes (OWASP Input Validation).
-   */
   private sanitizeIncomingSignal(raw: unknown): RoomSignalPayload | null {
     if (!isPrototypeSafeObject(raw) || typeof raw.type !== "string") {
+      return null;
+    }
+    if (!this.signalRateLimiter.allow("incoming")) {
       return null;
     }
 
@@ -899,7 +948,6 @@ export class FreetingWebRtcRoomEngine {
           isReply: Boolean(raw.isReply),
           participant: {
             id,
-            peerJsId: p.peerJsId ? sanitizeSafeText(p.peerJsId, 96) : undefined,
             name,
             role: p.role === "HOST" ? "HOST" : "PARTICIPANT",
             isSimulated: Boolean(p.isSimulated),
@@ -1074,83 +1122,27 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
-  /**
-   * Verifica autenticidade de comandos privilegiados do Organizador (CWE-290 Anti-Spoofing).
-   */
-  private isVerifiedHostSignal(
-    source: "broadcast" | "peerjs",
-    fromPeerJsId?: string
-  ): boolean {
-    if (source === "peerjs") {
-      return fromPeerJsId === getDeterministicHostPeerId(this.roomCode);
-    }
-    return true;
-  }
-
-  private async handleIncomingSignal(
-    data: RoomSignalPayload,
-    source: "broadcast" | "peerjs",
-    fromPeerJsId?: string
-  ): Promise<void> {
+  private async handleIncomingSignal(data: RoomSignalPayload): Promise<void> {
     if (data.type === "PEER_ANNOUNCE") {
       if (data.participant.id === this.localId) return;
 
       if (
-        data.participant.role === "HOST" &&
-        this.localParticipantMeta &&
-        this.localParticipantMeta.role === "HOST" &&
-        data.isReply
+        this.signalingMode === "local-only" &&
+        !data.isReply &&
+        this.localParticipantMeta
       ) {
-        this.isActingHost = false;
-        this.localParticipantMeta = {
-          ...this.localParticipantMeta,
-          role: "PARTICIPANT",
-        };
-        this.knownRoster.set(this.localId, this.localParticipantMeta);
-        this.onRoleResolvedCallback?.("PARTICIPANT");
+        this.broadcastLocalChannel({
+          type: "PEER_ANNOUNCE",
+          participant: this.localParticipantMeta,
+          isReply: true,
+        });
       }
 
-      this.knownRoster.set(data.participant.id, data.participant);
-      this.onSignalCallback(data);
-
-      if (source === "broadcast") {
-        if (!data.isReply && this.localParticipantMeta) {
-          this.broadcastLocalChannel({
-            type: "PEER_ANNOUNCE",
-            participant: this.localParticipantMeta,
-            isReply: true,
-          });
-        }
-        // Only engage local BroadcastChannel RTCPeerConnection if we don't already have a PeerJS call to this peer
-        const peerJsAlreadyConnected =
-          !!data.participant.peerJsId &&
-          this.mediaConnections.has(data.participant.peerJsId);
-        if (!peerJsAlreadyConnected) {
-          await this.initiateLocalRtcPeerConnection(
-            data.participant.id,
-            !data.isReply
-          );
-        }
-      } else if (source === "peerjs") {
-        if (this.isActingHost) {
-          this.sendToAllPeerJs({
-            type: "ROSTER_SYNC",
-            participants: Array.from(this.knownRoster.values()),
-            roomLocked: this.roomLocked,
-          });
-        }
-        if (
-          data.participant.peerJsId &&
-          this.shouldInitiatePeerJsMediaCall(data.participant.peerJsId)
-        ) {
-          this.initiatePeerJsMediaCall(data.participant.peerJsId);
-        }
-      }
+      await this.registerRemoteParticipantAndNegotiate(data.participant);
       return;
     }
 
     if (data.type === "ROSTER_SYNC") {
-      if (!this.isVerifiedHostSignal(source, fromPeerJsId)) return;
       if (typeof data.roomLocked === "boolean") {
         this.roomLocked = data.roomLocked;
         this.onSignalCallback({
@@ -1159,16 +1151,19 @@ export class FreetingWebRtcRoomEngine {
         });
       }
       for (const peerMeta of data.participants) {
-        if (peerMeta.id !== this.localId) {
-          this.knownRoster.set(peerMeta.id, peerMeta);
-          this.onSignalCallback({
-            type: "PEER_ANNOUNCE",
-            participant: peerMeta,
-            isReply: true,
-          });
-          if (peerMeta.peerJsId) {
-            this.connectToRemotePeerJs(peerMeta.peerJsId);
+        if (peerMeta.id === this.localId) {
+          if (
+            this.localParticipantMeta &&
+            peerMeta.role !== this.localParticipantMeta.role
+          ) {
+            this.localParticipantMeta = {
+              ...this.localParticipantMeta,
+              role: peerMeta.role,
+            };
+            this.onRoleResolvedCallback?.(peerMeta.role);
           }
+        } else {
+          await this.registerRemoteParticipantAndNegotiate(peerMeta);
         }
       }
       return;
@@ -1184,27 +1179,9 @@ export class FreetingWebRtcRoomEngine {
       return;
     }
 
-    if (
-      data.type === "ROOM_LOCK_STATE" ||
-      data.type === "ROOM_LOCKED_REJECT" ||
-      data.type === "HOST_MUTE_ALL" ||
-      data.type === "HOST_MUTE_PEER"
-    ) {
-      if (!this.isVerifiedHostSignal(source, fromPeerJsId)) return;
-    }
-
     if (data.type === "PEER_STATE_UPDATE") {
       const existing = this.knownRoster.get(data.participantId);
       if (existing) {
-        // Prevent a non-Host guest from spoofing state updates of other participants (IDOR defense)
-        if (
-          source === "peerjs" &&
-          !this.isVerifiedHostSignal(source, fromPeerJsId) &&
-          existing.peerJsId &&
-          existing.peerJsId !== fromPeerJsId
-        ) {
-          return;
-        }
         this.knownRoster.set(data.participantId, {
           ...existing,
           ...data.patch,
@@ -1213,20 +1190,17 @@ export class FreetingWebRtcRoomEngine {
     } else if (data.type === "ROOM_LOCK_STATE") {
       this.roomLocked = data.locked;
     } else if (data.type === "PEER_LEAVE") {
-      const target = this.knownRoster.get(data.participantId);
-      if (
-        source === "peerjs" &&
-        !this.isVerifiedHostSignal(source, fromPeerJsId) &&
-        target?.peerJsId &&
-        target.peerJsId !== fromPeerJsId
-      ) {
-        return;
-      }
       this.knownRoster.delete(data.participantId);
-    }
-
-    if (source === "peerjs" && this.isActingHost) {
-      this.sendToAllPeerJs(data, fromPeerJsId);
+      const pc = this.peerConnections.get(data.participantId);
+      if (pc) {
+        try {
+          pc.close();
+        } catch {
+          // ignore
+        }
+        this.peerConnections.delete(data.participantId);
+      }
+      this.pendingIceByPeer.delete(data.participantId);
     }
 
     this.onSignalCallback(data);
@@ -1266,10 +1240,6 @@ export class FreetingWebRtcRoomEngine {
     });
   }
 
-  /**
-   * Synchronizes updated local audio/video/screen tracks across ALL active connections
-   * seamlessly using replaceTrack() without dropping existing calls or causing SDP glare.
-   */
   public updateLocalStream(stream: MediaStream | null): void {
     this.localStream = stream;
 
@@ -1277,37 +1247,10 @@ export class FreetingWebRtcRoomEngine {
       this.dummyAudioCtx.resume().catch(() => {});
     }
 
-    // 1. Update local BroadcastChannel RTCPeerConnections
-    this.localPeerConnections.forEach((pc, remotePeerId) => {
+    this.peerConnections.forEach((pc, remotePeerId) => {
       const needsRenegotiation = this.syncTracksOnPeerConnection(pc);
-      if (needsRenegotiation) {
-        pc.createOffer()
-          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-          .then((offer) => {
-            this.broadcastLocalChannel({
-              type: "WEBRTC_SDP",
-              fromId: this.localId,
-              toId: remotePeerId,
-              description: offer,
-            });
-          })
-          .catch(() => {});
-      }
-    });
-
-    // 2. Update PeerJS MediaConnections via transceiver replaceTrack()
-    this.mediaConnections.forEach((call) => {
-      this.syncTracksOnPeerConnection(call.peerConnection);
-    });
-
-    // 3. If any open PeerJS DataConnection lacks a MediaConnection (and we are initiator), establish it
-    this.dataConnections.forEach((conn, remotePeerJsId) => {
-      if (
-        conn.open &&
-        !this.mediaConnections.has(remotePeerJsId) &&
-        this.shouldInitiatePeerJsMediaCall(remotePeerJsId)
-      ) {
-        this.initiatePeerJsMediaCall(remotePeerJsId);
+      if (needsRenegotiation && pc.signalingState === "stable") {
+        this.negotiateOfferWithPeer(remotePeerId, pc);
       }
     });
 
@@ -1326,103 +1269,6 @@ export class FreetingWebRtcRoomEngine {
     });
   }
 
-  private async initiateLocalRtcPeerConnection(
-    remotePeerId: string,
-    isInitiator: boolean
-  ): Promise<RTCPeerConnection | null> {
-    if (typeof window === "undefined" || !("RTCPeerConnection" in window)) {
-      return null;
-    }
-    if (this.localPeerConnections.has(remotePeerId)) {
-      const existingPc = this.localPeerConnections.get(remotePeerId)!;
-      this.syncTracksOnPeerConnection(existingPc);
-      return existingPc;
-    }
-
-    const pc = new RTCPeerConnection({
-      iceServers: RTC_ICE_SERVERS,
-    });
-    this.localPeerConnections.set(remotePeerId, pc);
-
-    const activeStream = this.buildUnifiedOutboundStream();
-    activeStream.getTracks().forEach((track) => {
-      pc.addTrack(track, activeStream);
-    });
-
-    pc.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        this.broadcastLocalChannel({
-          type: "WEBRTC_ICE",
-          fromId: this.localId,
-          toId: remotePeerId,
-          candidate: ev.candidate.toJSON(),
-        });
-      }
-    };
-
-    pc.ontrack = (ev) => {
-      if (ev.streams && ev.streams[0]) {
-        this.onRemoteStreamCallback(remotePeerId, ev.streams[0]);
-      } else {
-        const fallback = new MediaStream([ev.track]);
-        this.onRemoteStreamCallback(remotePeerId, fallback);
-      }
-    };
-
-    if (isInitiator) {
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        this.broadcastLocalChannel({
-          type: "WEBRTC_SDP",
-          fromId: this.localId,
-          toId: remotePeerId,
-          description: offer,
-        });
-      } catch {
-        // ignore negotiation collision
-      }
-    }
-
-    return pc;
-  }
-
-  private async handleRemoteSdp(
-    fromId: string,
-    description: RTCSessionDescriptionInit
-  ): Promise<void> {
-    const pc = await this.initiateLocalRtcPeerConnection(fromId, false);
-    if (!pc) return;
-    try {
-      await pc.setRemoteDescription(new RTCSessionDescription(description));
-      if (description.type === "offer") {
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        this.broadcastLocalChannel({
-          type: "WEBRTC_SDP",
-          fromId: this.localId,
-          toId: fromId,
-          description: answer,
-        });
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  private async handleRemoteIce(
-    fromId: string,
-    candidate: RTCIceCandidateInit
-  ): Promise<void> {
-    const pc = this.localPeerConnections.get(fromId);
-    if (!pc) return;
-    try {
-      await pc.addIceCandidate(new RTCIceCandidate(candidate));
-    } catch {
-      // ignore
-    }
-  }
-
   private broadcastLocalChannel(payload: RoomSignalPayload): void {
     try {
       this.channel?.postMessage(payload);
@@ -1431,42 +1277,51 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
-  private sendToAllPeerJs(
-    payload: RoomSignalPayload,
-    excludePeerJsId?: string
-  ): void {
-    this.dataConnections.forEach((conn, peerJsId) => {
-      if (peerJsId !== excludePeerJsId && conn.open) {
-        try {
-          conn.send(payload);
-        } catch {
-          // ignore
-        }
-      }
-    });
-  }
-
   public broadcast(payload: RoomSignalPayload): void {
     this.broadcastLocalChannel(payload);
-    this.sendToAllPeerJs(payload);
+    this.sendSignalToServer(payload);
   }
 
   public disconnect(): void {
     this.isDisconnecting = true;
-    if (this.reconnectTimer) {
-      clearInterval(this.reconnectTimer);
-      this.reconnectTimer = null;
+    this.stopHttpPolling();
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
     }
-    this.broadcast({ type: "PEER_LEAVE", participantId: this.localId });
 
-    this.localPeerConnections.forEach((pc) => {
+    if (this.signalingMode === "http") {
+      fetch(getApiEndpoint("/api/signaling/leave"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomCode: this.roomCode,
+          peerId: this.localId,
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } else {
+      this.broadcast({ type: "PEER_LEAVE", participantId: this.localId });
+    }
+
+    if (this.signalingSocket) {
+      try {
+        this.signalingSocket.close();
+      } catch {
+        // ignore
+      }
+      this.signalingSocket = null;
+    }
+
+    this.peerConnections.forEach((pc) => {
       try {
         pc.close();
       } catch {
         // ignore
       }
     });
-    this.localPeerConnections.clear();
+    this.peerConnections.clear();
+    this.pendingIceByPeer.clear();
 
     if (this.channel) {
       try {
@@ -1475,33 +1330,6 @@ export class FreetingWebRtcRoomEngine {
         // ignore
       }
       this.channel = null;
-    }
-
-    this.mediaConnections.forEach((call) => {
-      try {
-        call.close();
-      } catch {
-        // ignore
-      }
-    });
-    this.mediaConnections.clear();
-
-    this.dataConnections.forEach((conn) => {
-      try {
-        conn.close();
-      } catch {
-        // ignore
-      }
-    });
-    this.dataConnections.clear();
-
-    if (this.peerInstance) {
-      try {
-        this.peerInstance.destroy();
-      } catch {
-        // ignore
-      }
-      this.peerInstance = null;
     }
 
     if (this.dummyAudioOsc) {

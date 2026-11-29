@@ -30,7 +30,7 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: "FREETING",
   description:
-    "Videoconferências e gravações sem limite de tempo, WebRTC P2P, legendas ao vivo e anotações por IA.",
+    "Videoconferências e gravações sem limite de tempo, WebRTC P2P direto e legendas ao vivo.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

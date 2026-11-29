@@ -14,7 +14,6 @@ export interface LgpdConsentRecord {
   version: string;
   acceptedPrivacyNotice: boolean;
   recordingConsentGranted: boolean;
-  aiTranscriptionConsentGranted: boolean;
   autoMaskPersonalData: boolean;
   screenSharePrivacyShield: boolean;
   ipRelayPrivacyMode: boolean;
@@ -35,7 +34,6 @@ export const DEFAULT_LGPD_CONSENT: LgpdConsentRecord = {
   version: "2026.2-LGPD",
   acceptedPrivacyNotice: false,
   recordingConsentGranted: false,
-  aiTranscriptionConsentGranted: false,
   autoMaskPersonalData: true,
   screenSharePrivacyShield: true,
   ipRelayPrivacyMode: false,
@@ -120,7 +118,7 @@ export function maskCardNumber(card: string): string {
 }
 
 /**
- * DLP (Data Loss Prevention) em tempo real para Chat, Legendas, IA e Atas:
+ * DLP (Data Loss Prevention) em tempo real para Chat, Legendas e Registros:
  * Detecta e mascara automaticamente CPFs, CNPJs, cartões, e-mails e telefones
  * quando a proteção de dados pessoais (LGPD) está ativa.
  */
