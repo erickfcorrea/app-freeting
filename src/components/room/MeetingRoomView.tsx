@@ -388,7 +388,11 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
   onFlipCamera,
   onTogglePin,
   onToggleFullscreen,
+  aloneInRoom,
+  onInvite,
 }: {
+  aloneInRoom: boolean;
+  onInvite?: () => void;
   participant: RoomParticipant;
   isFilmstripTile: boolean;
   highContrastMode: boolean;
@@ -494,6 +498,8 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
             className={`${
               isFilmstripTile
                 ? "w-11 h-11 text-base rounded-2xl"
+                : aloneInRoom
+                ? "w-28 h-28 sm:w-36 sm:h-36 text-5xl sm:text-6xl rounded-[2rem]"
                 : "w-16 h-16 sm:w-22 sm:h-22 text-2xl sm:text-3xl rounded-3xl"
             } flex items-center justify-center font-bold text-white shadow-lg transition-transform ${
               !participant.isMuted ? "ring-4 ring-teal-400/60 scale-105" : "ring-1 ring-white/15"
@@ -501,6 +507,27 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
           >
             {participant.name.charAt(0).toUpperCase()}
           </div>
+          {aloneInRoom && participant.isLocal && !isFilmstripTile && (
+            <div className="mt-3 flex flex-col items-center gap-2 text-center px-4">
+              <span className="text-base sm:text-lg font-bold text-white">
+                {participant.name}
+              </span>
+              <span className="text-xs sm:text-sm text-slate-400 max-w-xs">
+                Você é a única pessoa aqui. Compartilhe o link da sala para
+                convidar alguém.
+              </span>
+              {onInvite && (
+                <button
+                  type="button"
+                  onClick={onInvite}
+                  className="mt-1 h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Convidar pessoas</span>
+                </button>
+              )}
+            </div>
+          )}
           {!participant.isLocal && lowDataMode && !participant.isCameraOff && (
             <span className="text-[10px] bg-black/65 text-teal-300 ring-1 ring-teal-400/25 px-2.5 py-0.5 rounded-lg">
               Vídeo pausado (Economia)
@@ -510,7 +537,7 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
       )}
 
       {/* Hover / Tap Pin & Fullscreen Pill */}
-      <div className="hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity pointer-events-none">
+      <div className={`hidden sm:flex absolute inset-0 ${aloneInRoom ? "items-start pt-3" : "items-center"} justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity pointer-events-none`}>
         <div className="pointer-events-auto bg-[#0D1016]/85 backdrop-blur-md text-slate-200 ring-1 ring-white/15 rounded-xl px-3 py-1.5 flex items-center gap-3 shadow-xl">
           <button
             type="button"
@@ -647,6 +674,11 @@ export function MeetingRoomView({
 
   const [isCallEnded, setIsCallEnded] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [signalingState, setSignalingState] = useState<
+    "connecting" | "connected" | "reconnecting"
+  >("connecting");
+  const [showConnectionBanner, setShowConnectionBanner] = useState(false);
+  const wasOfflineRef = useRef(false);
   const announcedWaitingRef = useRef<Set<string>>(new Set());
   const [highContrastMode, setHighContrastMode] = useState(false);
   const [layoutMode, setLayoutMode] = useState<StageLayoutMode>("auto");
@@ -1228,6 +1260,8 @@ export function MeetingRoomView({
           setIsWaitingRoomEnabled(payload.enabled);
         } else if (payload.type === "WAITING_ROOM_HOLD") {
           setIsHeldInWaitingRoom(payload.waitingRoomEnabled);
+        } else if (payload.type === "SIGNALING_STATE") {
+          setSignalingState(payload.state);
         } else if (payload.type === "WAITING_ROOM_REJECTED") {
           setIsHeldInWaitingRoom(false);
           showToast(payload.reason || "Sua entrada não foi autorizada.");
@@ -2120,6 +2154,24 @@ export function MeetingRoomView({
       document.title = "FREETING";
     };
   }, [inPreJoinLobby, isCallEnded, roomCode, waitingCount]);
+
+  // Conexão com o servidor: o banner só aparece após uma pequena carência (evita piscar).
+  // No plano gratuito do Render o primeiro acesso pode levar cerca de 1 minuto.
+  useEffect(() => {
+    if (signalingState === "connected") {
+      setShowConnectionBanner(false);
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false;
+        showToast("Conexão restabelecida");
+      }
+      return;
+    }
+    const t = setTimeout(() => {
+      wasOfflineRef.current = true;
+      setShowConnectionBanner(true);
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [signalingState, showToast]);
 
   const remoteRecorders = useMemo(
     () => participants.filter((p) => p.isRecording && !p.isLocal),
@@ -3091,6 +3143,24 @@ export function MeetingRoomView({
         </div>
       </header>
 
+      {showConnectionBanner && !inPreJoinLobby && !isCallEnded && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 px-3 py-1.5 bg-amber-950/85 border-b border-amber-400/30 text-amber-100 text-xs font-semibold flex items-center justify-center gap-2 text-center"
+        >
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"
+          />
+          <span>
+            {signalingState === "reconnecting"
+              ? "Conexão com o servidor perdida. Tentando reconectar… Quem já está na chamada continua conectado."
+              : "Conectando ao servidor da sala… Na primeira conexão do dia isso pode levar até 1 minuto."}
+          </span>
+        </div>
+      )}
+
       {remoteRecorders.length > 0 && (
         <div
           role="status"
@@ -3324,6 +3394,8 @@ export function MeetingRoomView({
                   onFlipCamera={handleFlipMobileCamera}
                   onTogglePin={handleTogglePinParticipant}
                   onToggleFullscreen={handleToggleFullscreen}
+                  aloneInRoom={participants.length === 1}
+                  onInvite={showReadyCard ? undefined : handleNativeShareRoomLink}
                 />
               ))}
             </div>

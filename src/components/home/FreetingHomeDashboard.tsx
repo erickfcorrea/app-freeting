@@ -6,7 +6,6 @@ import {
   Video,
   Settings,
   Calendar,
-  Phone,
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
@@ -96,7 +95,7 @@ export function FreetingHomeDashboard() {
   const [joinInput, setJoinInput] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<
-    "meetings" | "calls" | "recordings"
+    "meetings" | "recordings"
   >("meetings");
 
   // UI Theme & WCAG Accessibility Preferences
@@ -666,7 +665,6 @@ export function FreetingHomeDashboard() {
             {(
               [
                 { id: "meetings", label: "Reuniões", icon: Calendar },
-                { id: "calls", label: "Ligações", icon: Phone },
                 {
                   id: "recordings",
                   label: `Gravações${recordings.length ? ` (${recordings.length})` : ""}`,
@@ -1105,33 +1103,6 @@ export function FreetingHomeDashboard() {
           </div>
         )}
 
-        {activeNav === "calls" && (
-          <div className="max-w-xl mx-auto py-4">
-            <div
-              className={`rounded-[24px] p-6 sm:p-8 text-center space-y-4 ${cardClass}`}
-            >
-              <div className="w-14 h-14 rounded-2xl bg-[#0D9488]/15 text-[var(--app-accent-text)] flex items-center justify-center mx-auto">
-                <Phone className="w-6 h-6" />
-              </div>
-              <h2 className="text-xl font-bold">Ligações diretas</h2>
-              <p className={`text-sm max-w-md mx-auto ${mutedClass}`}>
-                Inicie uma chamada de vídeo ou áudio instantaneamente e envie o
-                link para quem quiser chamar.
-              </p>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={handleStartInstantMeeting}
-                  className={`w-full sm:w-auto h-12 px-6 rounded-2xl text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${primaryActionClass}`}
-                >
-                  <Video className="w-4 h-4" />
-                  <span>Iniciar ligação agora</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {activeNav === "recordings" && (
           <div className="max-w-4xl mx-auto space-y-4">
             <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1233,7 +1204,7 @@ export function FreetingHomeDashboard() {
               : "bg-white/95 border-slate-200"
         }`}
       >
-        <div className="grid grid-cols-3 h-16 px-2">
+        <div className="grid grid-cols-2 h-16 px-2">
           <button
             type="button"
             onClick={() => setActiveNav("meetings")}
@@ -1248,22 +1219,6 @@ export function FreetingHomeDashboard() {
               <Calendar className="w-4 h-4" />
             </div>
             <span className="text-[11px] font-semibold">Reuniões</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveNav("calls")}
-            aria-current={activeNav === "calls" ? "page" : undefined}
-            className="flex flex-col items-center justify-center gap-1 cursor-pointer"
-          >
-            <div
-              className={`w-12 h-7 rounded-xl flex items-center justify-center transition-colors ${
-                activeNav === "calls" ? primaryActionClass : "opacity-75"
-              }`}
-            >
-              <Phone className="w-4 h-4" />
-            </div>
-            <span className="text-[11px] font-semibold">Ligações</span>
           </button>
 
           <button
