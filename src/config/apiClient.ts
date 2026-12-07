@@ -67,8 +67,22 @@ export function getLocalOwnerHash(): string {
     window.localStorage.setItem(OWNER_HASH_STORAGE_KEY, generated);
     return generated;
   } catch {
-    return "ephemeral_browser_owner";
+    // localStorage indisponível (ex.: modo privado): identidade aleatória só desta aba.
+    // Nunca uma constante — todos os usuários nessa situação compartilhariam os mesmos dados.
+    return getEphemeralOwnerHash();
   }
+}
+
+let ephemeralOwnerHash: string | null = null;
+
+function getEphemeralOwnerHash(): string {
+  if (ephemeralOwnerHash) return ephemeralOwnerHash;
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  ephemeralOwnerHash = Array.from(bytes, (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+  return ephemeralOwnerHash;
 }
 
 function normalizeRoomKey(roomCode: string): string {
