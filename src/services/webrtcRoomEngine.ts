@@ -95,6 +95,11 @@ export type RoomSignalPayload =
       reason: string;
     }
   | {
+      /** Estado do canal de sinalização com o servidor (emitido localmente, nunca pela rede). */
+      type: "SIGNALING_STATE";
+      state: "connected" | "reconnecting";
+    }
+  | {
       type: "WAITING_ROOM_STATE";
       enabled: boolean;
     }
@@ -274,6 +279,8 @@ export class FreetingWebRtcRoomEngine {
 
   private signalingSocket: WebSocket | null = null;
   private signalingMode: "ws" | "http" | "local-only" = "local-only";
+  private lastSignalingState: "connected" | "reconnecting" | null = null;
+  private pollFailures = 0;
   private httpPollTimer: ReturnType<typeof setInterval> | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -449,6 +456,12 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
+  private emitSignalingState(state: "connected" | "reconnecting"): void {
+    if (this.isDisconnecting || this.lastSignalingState === state) return;
+    this.lastSignalingState = state;
+    this.onSignalCallback({ type: "SIGNALING_STATE", state });
+  }
+
   private captureServerPeerKey(parsed: Record<string, unknown>): void {
     if (typeof parsed.peerKey === "string" && parsed.peerKey) {
       this.peerKey = parsed.peerKey.slice(0, 128);
@@ -548,6 +561,7 @@ export class FreetingWebRtcRoomEngine {
         clearTimeout(fallbackTimeout);
         this.signalingSocket = ws;
         this.signalingMode = "ws";
+        this.emitSignalingState("connected");
         this.stopHttpPolling();
 
         ws.send(
@@ -614,6 +628,7 @@ export class FreetingWebRtcRoomEngine {
         }
         if (!this.isDisconnecting && opened) {
           this.signalingMode = "local-only";
+          this.emitSignalingState("reconnecting");
           this.wsReconnectTimer = setTimeout(() => {
             if (!this.isDisconnecting) {
               this.initSelfOwnedSignaling(preferHostRole);
@@ -654,6 +669,8 @@ export class FreetingWebRtcRoomEngine {
       }
 
       this.signalingMode = "http";
+      this.pollFailures = 0;
+      this.emitSignalingState("connected");
       this.captureServerPeerKey(data);
       if (data.status === "WAITING_APPROVAL") {
         this.onSignalCallback({
@@ -677,7 +694,12 @@ export class FreetingWebRtcRoomEngine {
             cache: "no-store",
             headers: { "X-Peer-Key": this.peerKey },
           });
-          if (!pollRes.ok) return;
+          if (!pollRes.ok) {
+            if (++this.pollFailures >= 3) this.emitSignalingState("reconnecting");
+            return;
+          }
+          this.pollFailures = 0;
+          this.emitSignalingState("connected");
           const pollJson = await pollRes.json();
           if (Array.isArray(pollJson.messages)) {
             for (const msg of pollJson.messages) {
@@ -704,11 +726,13 @@ export class FreetingWebRtcRoomEngine {
             }
           }
         } catch {
-          // ignore transient network hiccup
+          // falhas isoladas são normais; 3 seguidas indicam queda real
+          if (++this.pollFailures >= 3) this.emitSignalingState("reconnecting");
         }
       }, 900);
     } catch {
       this.signalingMode = "local-only";
+      this.emitSignalingState("reconnecting");
       if (!this.isDisconnecting) {
         if (this.wsReconnectTimer) clearTimeout(this.wsReconnectTimer);
         this.wsReconnectTimer = setTimeout(() => {
