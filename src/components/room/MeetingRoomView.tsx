@@ -91,6 +91,7 @@ import { exportMeetingMinutesMarkdown } from "@/domain/meetingMinutesExporter";
 import { claimRoomHostToken, warmUpApiBackend } from "@/config/apiClient";
 import { useMediaDevicesCatalog } from "@/hooks/useMediaDevicesCatalog";
 import { DeviceSelectorModal } from "./DeviceSelectorModal";
+import { DialogBehavior } from "../a11y/DialogBehavior";
 import {
   GuestWaitingHoldOverlay,
   HostWaitingRoomBanner,
@@ -2073,6 +2074,35 @@ export function MeetingRoomView({
     );
   }, [isHandRaised, showToast]);
 
+  // Transparência (LGPD): avisa os demais participantes quando EU começo/paro de gravar.
+  // O servidor retransmite o estado e o inclui no roster de quem entra depois.
+  const isRecordingLocal = Boolean(recordingSession);
+  useEffect(() => {
+    webrtcEngineRef.current?.updateLocalParticipantMeta({
+      isRecording: isRecordingLocal,
+    });
+    setParticipants((prev) =>
+      prev.map((p) => (p.isLocal ? { ...p, isRecording: isRecordingLocal } : p))
+    );
+  }, [isRecordingLocal]);
+
+  const remoteRecorders = useMemo(
+    () => participants.filter((p) => p.isRecording && !p.isLocal),
+    [participants]
+  );
+  const remoteRecorderIds = remoteRecorders.map((p) => p.id).join("|");
+  const announcedRecordersRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const current = new Set(remoteRecorders.map((p) => p.id));
+    for (const p of remoteRecorders) {
+      if (!announcedRecordersRef.current.has(p.id)) {
+        showToast(`🔴 ${p.name} começou a gravar esta reunião`, true);
+      }
+    }
+    announcedRecordersRef.current = current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteRecorderIds, showToast]);
+
   useEffect(() => {
     if (inPreJoinLobby) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2620,8 +2650,8 @@ export function MeetingRoomView({
                   aria-label={isMuted ? "Ativar microfone" : "Desativar microfone"}
                   className={`h-11 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-lg ${
                     isMuted
-                      ? "bg-rose-600 hover:bg-rose-500 text-white ring-1 ring-rose-300/40"
-                      : "bg-[#0D9488] hover:bg-[#0F766E] text-white"
+                      ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
+                      : "bg-[#0F766E] hover:bg-[#115E59] text-white"
                   }`}
                 >
                   {isMuted ? (
@@ -2644,8 +2674,8 @@ export function MeetingRoomView({
                   aria-label={isCameraOff ? "Ativar câmera" : "Desativar câmera"}
                   className={`h-11 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-lg ${
                     isCameraOff
-                      ? "bg-rose-600 hover:bg-rose-500 text-white ring-1 ring-rose-300/40"
-                      : "bg-[#0D9488] hover:bg-[#0F766E] text-white"
+                      ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
+                      : "bg-[#0F766E] hover:bg-[#115E59] text-white"
                   }`}
                 >
                   {isCameraOff ? (
@@ -2711,7 +2741,7 @@ export function MeetingRoomView({
                 className={`h-12 px-6 rounded-xl text-sm font-bold transition cursor-pointer flex-1 ${
                   highContrastMode
                     ? "bg-yellow-400 text-black font-extrabold"
-                    : "bg-[#0D9488] hover:bg-[#0F766E] text-white shadow-lg"
+                    : "bg-[#0F766E] hover:bg-[#115E59] text-white shadow-lg"
                 }`}
               >
                 Participar agora
@@ -2789,7 +2819,7 @@ export function MeetingRoomView({
             <button
               type="button"
               onClick={navigateBackHome}
-              className="h-11 px-6 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-bold cursor-pointer"
+              className="h-11 px-6 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer"
             >
               Tela inicial
             </button>
@@ -2836,7 +2866,7 @@ export function MeetingRoomView({
             unlockAndNudgeRemoteAudio();
             setIsAudioAutoplayBlocked(false);
           }}
-          className="fixed top-15 left-1/2 -translate-x-1/2 z-50 bg-[#0D9488] hover:bg-[#0F766E] text-white px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-2xl flex items-center gap-2 ring-2 ring-white/40 animate-bounce cursor-pointer"
+          className="fixed top-15 left-1/2 -translate-x-1/2 z-50 bg-[#0F766E] hover:bg-[#115E59] text-white px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-2xl flex items-center gap-2 ring-2 ring-white/40 animate-bounce cursor-pointer"
         >
           <Volume2 className="w-4 h-4 shrink-0" />
           <span>Toque aqui para liberar o som da chamada</span>
@@ -3017,6 +3047,24 @@ export function MeetingRoomView({
           </button>
         </div>
       </header>
+
+      {remoteRecorders.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 px-3 py-1.5 bg-rose-950/80 border-b border-rose-400/30 text-rose-100 text-xs font-semibold flex items-center justify-center gap-2 text-center"
+        >
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"
+          />
+          <span>
+            {remoteRecorders.map((p) => p.name).join(", ")}{" "}
+            {remoteRecorders.length > 1 ? "estão gravando" : "está gravando"}{" "}
+            esta reunião. A gravação é salva apenas no dispositivo de quem grava.
+          </span>
+        </div>
+      )}
 
       {/* MAIN VIDEO STAGE + ANTI-MIRROR PRESENTATION STAGE + PAGINATED GALLERY + DRAWERS */}
       <div
@@ -3293,7 +3341,7 @@ export function MeetingRoomView({
               <button
                 type="button"
                 onClick={handleNativeShareRoomLink}
-                className="w-full h-10 bg-[#0D9488] hover:bg-[#0F766E] text-white rounded-xl px-4 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                className="w-full h-10 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl px-4 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>Convidar pessoas</span>
@@ -3506,7 +3554,7 @@ export function MeetingRoomView({
                               <a
                                 href={f.blobUrl}
                                 download={f.fileName}
-                                className="h-8 px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white font-bold inline-flex items-center gap-1 shrink-0"
+                                className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-bold inline-flex items-center gap-1 shrink-0"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Baixar</span>
@@ -3979,7 +4027,7 @@ export function MeetingRoomView({
             aria-label={isMuted ? "Ativar microfone" : "Desativar microfone"}
             className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors relative cursor-pointer ${
               isMuted
-                ? "bg-rose-600 text-white ring-1 ring-rose-300/40"
+                ? "bg-slate-700 text-white ring-1 ring-white/25"
                 : "bg-emerald-500 text-slate-950"
             }`}
           >
@@ -3997,7 +4045,7 @@ export function MeetingRoomView({
             aria-label={isCameraOff ? "Ativar câmera" : "Desativar câmera"}
             className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
               isCameraOff
-                ? "bg-rose-600 text-white ring-1 ring-rose-300/40"
+                ? "bg-slate-700 text-white ring-1 ring-white/25"
                 : "bg-emerald-500 text-slate-950"
             }`}
           >
@@ -4056,6 +4104,7 @@ export function MeetingRoomView({
           className="md:hidden fixed inset-0 bg-black/70 z-50 flex items-end"
           onClick={() => setShowMobileToolsSheet(false)}
         >
+          <DialogBehavior onClose={() => setShowMobileToolsSheet(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full bg-[#151A23] ring-1 ring-white/15 rounded-t-3xl p-5 safe-bottom space-y-4 animate-sheet-up"
@@ -4219,6 +4268,7 @@ export function MeetingRoomView({
           className="fixed inset-0 bg-black/70 z-50 flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => setShowMobileDeviceModal(false)}
         >
+          <DialogBehavior onClose={() => setShowMobileDeviceModal(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full sm:max-w-md bg-[#10141D] ring-1 ring-white/15 rounded-t-3xl sm:rounded-3xl p-5 safe-bottom space-y-4 text-xs text-white animate-sheet-up"
@@ -4387,7 +4437,7 @@ export function MeetingRoomView({
               }
               className={`h-9 px-3 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
                 isMuted
-                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
                   : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
               }`}
             >
@@ -4509,7 +4559,7 @@ export function MeetingRoomView({
               }
               className={`h-9 px-3 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
                 isCameraOff
-                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
                   : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
               }`}
             >
@@ -4849,7 +4899,7 @@ export function MeetingRoomView({
             aria-label="Abrir chat da reunião"
             className={`h-10 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors relative cursor-pointer ${
               activeDrawer === "chat"
-                ? "bg-[#0D9488] text-white font-bold"
+                ? "bg-[#0F766E] text-white font-bold"
                 : "text-slate-300 hover:bg-white/10"
             }`}
           >
@@ -4906,6 +4956,7 @@ export function MeetingRoomView({
           className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 z-50"
           onClick={() => setShowShortcutsModal(false)}
         >
+          <DialogBehavior onClose={() => setShowShortcutsModal(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
             className="bg-[#10141D] ring-1 ring-white/15 text-white rounded-[28px] max-w-md w-full p-6 shadow-2xl space-y-4"

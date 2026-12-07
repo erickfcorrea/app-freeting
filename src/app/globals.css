@@ -7,6 +7,7 @@
   --app-ink: #0f172a;
   --app-muted: #475569;
   --app-accent: #0d9488;
+  --app-accent-text: #0f766e; /* 5.5:1 sobre branco (AA) */
   --app-danger: #e11d48;
 }
 
@@ -17,6 +18,7 @@
   --app-ink: #f1f5f9;
   --app-muted: #94a3b8;
   --app-accent: #14b8a6;
+  --app-accent-text: #2dd4bf; /* >9:1 sobre #151a23 */
   --app-danger: #f43f5e;
 }
 
@@ -27,6 +29,7 @@
   --app-ink: #ffffff;
   --app-muted: #fef08a;
   --app-accent: #facc15;
+  --app-accent-text: #facc15;
   --app-danger: #fb7185;
 }
 

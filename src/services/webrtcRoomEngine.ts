@@ -20,6 +20,8 @@ export interface RoomParticipant {
   isScreenSharing: boolean;
   isHandRaised: boolean;
   isSpeaking: boolean;
+  /** Este participante está gravando a reunião (a gravação fica só no dispositivo dele). */
+  isRecording?: boolean;
   avatarColor: string;
   joinedAtIso: string;
   stream?: MediaStream | null;
@@ -1463,6 +1465,7 @@ export class FreetingWebRtcRoomEngine {
         isScreenSharing: Boolean(item.isScreenSharing),
         isHandRaised: Boolean(item.isHandRaised),
         isSpeaking: Boolean(item.isSpeaking),
+        isRecording: Boolean(item.isRecording),
         avatarColor: /^#[0-9a-fA-F]{6}$/.test(String(item.avatarColor || ""))
           ? String(item.avatarColor)
           : "#059669",
@@ -1534,6 +1537,8 @@ export class FreetingWebRtcRoomEngine {
           patch.isHandRaised = raw.patch.isHandRaised;
         if (typeof raw.patch.isSpeaking === "boolean")
           patch.isSpeaking = raw.patch.isSpeaking;
+        if (typeof raw.patch.isRecording === "boolean")
+          patch.isRecording = raw.patch.isRecording;
         if (typeof raw.patch.name === "string")
           patch.name = sanitizeSafeText(raw.patch.name, 60);
         return { type: "PEER_STATE_UPDATE", participantId: pid, patch };

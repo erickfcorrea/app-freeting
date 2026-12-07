@@ -77,7 +77,7 @@ export const HostWaitingRoomBanner = memo(function HostWaitingRoomBanner({
                 type="button"
                 onClick={() => onAdmit(guest.id, true)}
                 aria-label={`Permitir ${guest.name}`}
-                className="h-8 px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>Permitir</span>
