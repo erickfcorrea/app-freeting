@@ -41,8 +41,11 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put("/", clone)).catch(() => {});
+          // Só a raiz com sucesso vira shell offline (nunca uma página de erro 404/500)
+          if (res.ok && url.pathname === "/") {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put("/", clone)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match(req).then((r) => r || caches.match("/")))

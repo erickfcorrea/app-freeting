@@ -151,6 +151,10 @@ const AVATAR_COLORS = [
 
 const MAX_SHARED_FILE_BYTES = 25 * 1024 * 1024; // 25 MB limite seguro P2P
 const FILE_CHUNK_RAW_BYTES = 12 * 1024; // 12 KB binários (~16 KB base64 por pacote DataChannel)
+const FILE_CHUNK_MAX_B64_CHARS = Math.ceil(FILE_CHUNK_RAW_BYTES / 3) * 4; // teto por pacote
+const MAX_INCOMING_FILES_TOTAL = 6; // transferências simultâneas em recepção
+const MAX_INCOMING_FILES_PER_SENDER = 2;
+const INCOMING_FILE_STALE_MS = 120_000; // descarta montagens abandonadas
 
 function buildFallbackIceServers(): RTCIceServer[] {
   return [
@@ -238,6 +242,8 @@ interface IncomingFileAssembly {
   sizeBytes: number;
   totalChunks: number;
   receivedChunks: Map<number, Uint8Array>;
+  receivedBytes: number;
+  startedAtMs: number;
   timestamp: string;
 }
 
@@ -277,6 +283,8 @@ export class FreetingWebRtcRoomEngine {
   private makingOfferForPeer = new Set<string>();
   private seenChatIds = new Set<string>();
   private incomingFiles = new Map<string, IncomingFileAssembly>();
+  /** Segredo da sessão emitido pelo servidor no JOIN (anti-impersonação do peerId público). */
+  private peerKey = "";
 
   private localStream: MediaStream | null = null;
   private dummyAudioCtx: AudioContext | null = null;
@@ -439,7 +447,14 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
+  private captureServerPeerKey(parsed: Record<string, unknown>): void {
+    if (typeof parsed.peerKey === "string" && parsed.peerKey) {
+      this.peerKey = parsed.peerKey.slice(0, 128);
+    }
+  }
+
   private processServerJoinAck(parsed: Record<string, unknown>): void {
+    this.captureServerPeerKey(parsed);
     const resolvedRole: "HOST" | "PARTICIPANT" =
       parsed.role === "HOST" ? "HOST" : "PARTICIPANT";
     if (this.localParticipantMeta) {
@@ -539,6 +554,7 @@ export class FreetingWebRtcRoomEngine {
             roomCode: this.roomCode,
             preferHost: preferHostRole,
             hostToken: getRoomHostToken(this.roomCode),
+            peerKey: this.peerKey || undefined,
             participant: this.localParticipantMeta,
           })
         );
@@ -556,6 +572,7 @@ export class FreetingWebRtcRoomEngine {
           }
 
           if (parsed.type === "WAITING_ROOM_HOLD") {
+            this.captureServerPeerKey(parsed);
             this.onSignalCallback({
               type: "WAITING_ROOM_HOLD",
               waitingRoomEnabled: true,
@@ -618,6 +635,7 @@ export class FreetingWebRtcRoomEngine {
           roomCode: this.roomCode,
           preferHost: preferHostRole,
           hostToken: getRoomHostToken(this.roomCode),
+          peerKey: this.peerKey || undefined,
           participant: this.localParticipantMeta,
         }),
       });
@@ -634,6 +652,7 @@ export class FreetingWebRtcRoomEngine {
       }
 
       this.signalingMode = "http";
+      this.captureServerPeerKey(data);
       if (data.status === "WAITING_APPROVAL") {
         this.onSignalCallback({
           type: "WAITING_ROOM_HOLD",
@@ -652,7 +671,10 @@ export class FreetingWebRtcRoomEngine {
           )}?roomCode=${encodeURIComponent(
             this.roomCode
           )}&peerId=${encodeURIComponent(this.localId)}`;
-          const pollRes = await fetch(pollUrl, { cache: "no-store" });
+          const pollRes = await fetch(pollUrl, {
+            cache: "no-store",
+            headers: { "X-Peer-Key": this.peerKey },
+          });
           if (!pollRes.ok) return;
           const pollJson = await pollRes.json();
           if (Array.isArray(pollJson.messages)) {
@@ -729,6 +751,7 @@ export class FreetingWebRtcRoomEngine {
         body: JSON.stringify({
           roomCode: this.roomCode,
           peerId: this.localId,
+          peerKey: this.peerKey,
           signal: payload,
         }),
       }).catch(() => {});
@@ -806,12 +829,32 @@ export class FreetingWebRtcRoomEngine {
           sizeBytes <= 0 ||
           sizeBytes > MAX_SHARED_FILE_BYTES ||
           totalChunks <= 0 ||
-          totalChunks > 3000
+          totalChunks !== Math.ceil(sizeBytes / FILE_CHUNK_RAW_BYTES)
         ) {
           return;
         }
 
-        this.incomingFiles.set(fileId, {
+        // A chave inclui o remetente: outro peer não consegue sobrescrever nem injetar
+        // chunks numa transferência que não é dele.
+        const assemblyKey = `${fromPeerId}:${fileId}`;
+        const now = Date.now();
+        let fromSender = 0;
+        for (const [key, a] of this.incomingFiles) {
+          if (now - a.startedAtMs > INCOMING_FILE_STALE_MS) {
+            this.incomingFiles.delete(key);
+          } else if (a.senderId === fromPeerId) {
+            fromSender++;
+          }
+        }
+        if (
+          this.incomingFiles.has(assemblyKey) ||
+          fromSender >= MAX_INCOMING_FILES_PER_SENDER ||
+          this.incomingFiles.size >= MAX_INCOMING_FILES_TOTAL
+        ) {
+          return;
+        }
+
+        this.incomingFiles.set(assemblyKey, {
           id: fileId,
           senderId: fromPeerId,
           senderName,
@@ -820,6 +863,8 @@ export class FreetingWebRtcRoomEngine {
           sizeBytes,
           totalChunks,
           receivedChunks: new Map(),
+          receivedBytes: 0,
+          startedAtMs: now,
           timestamp:
             sanitizeSafeText(parsed.timestamp, 16) ||
             new Date().toLocaleTimeString("pt-BR", {
@@ -834,21 +879,32 @@ export class FreetingWebRtcRoomEngine {
         const fileId = sanitizeSafeText(parsed.fileId, 64);
         const index = Number(parsed.index);
         const b64 = typeof parsed.data === "string" ? parsed.data : "";
-        const assembly = this.incomingFiles.get(fileId);
+        const assemblyKey = `${fromPeerId}:${fileId}`;
+        const assembly = this.incomingFiles.get(assemblyKey);
         if (
           !assembly ||
           !Number.isInteger(index) ||
           index < 0 ||
           index >= assembly.totalChunks ||
-          !b64
+          !b64 ||
+          b64.length > FILE_CHUNK_MAX_B64_CHARS ||
+          assembly.receivedChunks.has(index)
         ) {
           return;
         }
 
-        assembly.receivedChunks.set(index, base64ToUint8(b64));
+        const chunkBytes = base64ToUint8(b64);
+        assembly.receivedBytes += chunkBytes.byteLength;
+        if (assembly.receivedBytes > assembly.sizeBytes) {
+          // Mais dados do que o declarado no FILE_META: descarta para não estourar memória
+          this.incomingFiles.delete(assemblyKey);
+          return;
+        }
+        assembly.receivedChunks.set(index, chunkBytes);
 
         if (assembly.receivedChunks.size === assembly.totalChunks) {
-          this.incomingFiles.delete(fileId);
+          this.incomingFiles.delete(assemblyKey);
+          if (assembly.receivedBytes !== assembly.sizeBytes) return;
           const orderedParts: BlobPart[] = [];
           for (let i = 0; i < assembly.totalChunks; i++) {
             const part = assembly.receivedChunks.get(i);
@@ -1834,6 +1890,7 @@ export class FreetingWebRtcRoomEngine {
         body: JSON.stringify({
           roomCode: this.roomCode,
           peerId: this.localId,
+          peerKey: this.peerKey,
         }),
         keepalive: true,
       }).catch(() => {});
