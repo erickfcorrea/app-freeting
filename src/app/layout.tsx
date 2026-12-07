@@ -28,11 +28,44 @@ export const viewport: Viewport = {
   ],
 };
 
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL || "https://app-freeting.onrender.com";
+const SITE_DESCRIPTION =
+  "Videoconferências e gravações sem limite de tempo, WebRTC P2P direto e legendas ao vivo.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "FREETING",
-  description:
-    "Videoconferências e gravações sem limite de tempo, WebRTC P2P direto e legendas ao vivo.",
+  description: SITE_DESCRIPTION,
   manifest: "/manifest.json",
+  icons: {
+    icon: [
+      { url: "/pwa-icon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
+  openGraph: {
+    type: "website",
+    siteName: "FREETING",
+    locale: "pt_BR",
+    title: "FREETING — videoconferências sem conta e sem limite de tempo",
+    description: SITE_DESCRIPTION,
+    images: [
+      {
+        url: "/og-image.png",
+        width: 1200,
+        height: 630,
+        alt: "FREETING — videoconferências sem conta e sem limite de tempo",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "FREETING",
+    description: SITE_DESCRIPTION,
+    images: ["/og-image.png"],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
