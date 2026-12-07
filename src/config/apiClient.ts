@@ -125,12 +125,26 @@ export function getRoomHostToken(roomCode: string): string | null {
 /**
  * Solicita ao `api-freeting` um `hostToken` assinado ao criar uma sala instantânea.
  */
-export async function claimRoomHostToken(
-  roomCode: string
-): Promise<string | null> {
-  const existing = getRoomHostToken(roomCode);
-  if (existing) return existing;
+const inflightHostClaims = new Map<string, Promise<string | null>>();
 
+export function claimRoomHostToken(roomCode: string): Promise<string | null> {
+  const existing = getRoomHostToken(roomCode);
+  if (existing) return Promise.resolve(existing);
+
+  // A Home e a sala disparam a reivindicação quase juntas. Sem isto, a segunda
+  // requisição perde a corrida e o servidor responde 409 (erro no console).
+  const key = normalizeRoomKey(roomCode);
+  const pending = inflightHostClaims.get(key);
+  if (pending) return pending;
+
+  const request = requestHostClaim(roomCode).finally(() => {
+    inflightHostClaims.delete(key);
+  });
+  inflightHostClaims.set(key, request);
+  return request;
+}
+
+async function requestHostClaim(roomCode: string): Promise<string | null> {
   try {
     const res = await fetch(getApiEndpoint("/api/rooms/claim-host"), {
       method: "POST",

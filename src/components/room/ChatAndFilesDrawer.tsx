@@ -127,7 +127,7 @@ export const ChatAndFilesDrawer = memo(function ChatAndFilesDrawer({
                 <a
                   href={f.blobUrl}
                   download={f.fileName}
-                  className="h-8 px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                  className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Baixar</span>
@@ -224,7 +224,7 @@ export const ChatAndFilesDrawer = memo(function ChatAndFilesDrawer({
           type="submit"
           disabled={!chatInput.trim()}
           aria-label="Enviar mensagem"
-          className="w-10 h-10 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-40 text-white flex items-center justify-center shrink-0 cursor-pointer"
+          className="w-10 h-10 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-40 text-white flex items-center justify-center shrink-0 cursor-pointer"
         >
           <Send className="w-4 h-4" />
         </button>

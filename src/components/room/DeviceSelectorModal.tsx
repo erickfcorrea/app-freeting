@@ -2,6 +2,7 @@
 
 import React, { useState, memo } from "react";
 import { Mic, Camera, Volume2, X, RefreshCw, Play, Check } from "lucide-react";
+import { DialogBehavior } from "../a11y/DialogBehavior";
 import {
   MediaDeviceOption,
   PreferredMediaDevices,
@@ -58,7 +59,7 @@ export const DeviceSelectorModal = memo(function DeviceSelectorModal({
 
   const primaryBtnClass = isHC
     ? "bg-yellow-400 text-black font-bold hover:bg-yellow-300"
-    : "bg-[#0D9488] text-white font-semibold hover:bg-[#0F766E]";
+    : "bg-[#0F766E] text-white font-semibold hover:bg-[#115E59]";
 
   const handleRequestAndRefresh = async () => {
     setRefreshing(true);
@@ -92,6 +93,7 @@ export const DeviceSelectorModal = memo(function DeviceSelectorModal({
       aria-label="Configurações de áudio e vídeo"
       className="fixed inset-0 bg-black/65 flex items-end sm:items-center justify-center sm:p-4 z-50"
     >
+      <DialogBehavior onClose={onClose} />
       <div
         className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
       >
