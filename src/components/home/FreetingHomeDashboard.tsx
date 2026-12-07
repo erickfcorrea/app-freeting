@@ -18,8 +18,6 @@ import {
   Trash2,
   Download,
   X,
-  Mic,
-  Camera,
   Sun,
   Moon,
   Contrast,
