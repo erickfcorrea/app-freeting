@@ -75,6 +75,11 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Bottom sheets/modais: mantém o respiro inferior mesmo sem safe-area (iOS home bar) */
+.safe-bottom-sheet {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

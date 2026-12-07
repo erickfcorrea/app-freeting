@@ -95,7 +95,7 @@ export const DeviceSelectorModal = memo(function DeviceSelectorModal({
     >
       <DialogBehavior onClose={onClose} />
       <div
-        className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
+        className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom-sheet shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
       >
         <div className="flex items-center justify-between gap-2">
           <div>
