@@ -3940,6 +3940,7 @@ export function MeetingRoomView({
                         </div>
                         <input
                           type="checkbox"
+                          aria-label="Sala de espera: aprovar entrada de cada participante"
                           checked={isWaitingRoomEnabled}
                           onChange={(e) => {
                             const nextVal = e.target.checked;
@@ -3969,6 +3970,7 @@ export function MeetingRoomView({
                       </div>
                       <input
                         type="checkbox"
+                        aria-label="Trancar entrada na sala"
                         checked={isRoomLocked}
                         onChange={(e) => {
                           const nextLocked = e.target.checked;
