@@ -89,7 +89,10 @@ import {
 } from "@/services/webrtcRoomEngine";
 import { exportMeetingMinutesMarkdown } from "@/domain/meetingMinutesExporter";
 import { claimRoomHostToken, warmUpApiBackend } from "@/config/apiClient";
-import { useMediaDevicesCatalog } from "@/hooks/useMediaDevicesCatalog";
+import {
+  useMediaDevicesCatalog,
+  playSpeakerTestChime,
+} from "@/hooks/useMediaDevicesCatalog";
 import { DeviceSelectorModal } from "./DeviceSelectorModal";
 import { DialogBehavior } from "../a11y/DialogBehavior";
 import {
@@ -507,14 +510,14 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
       )}
 
       {/* Hover / Tap Pin & Fullscreen Pill */}
-      <div className="hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+      <div className="hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity pointer-events-none">
         <div className="pointer-events-auto bg-[#0D1016]/85 backdrop-blur-md text-slate-200 ring-1 ring-white/15 rounded-xl px-3 py-1.5 flex items-center gap-3 shadow-xl">
           <button
             type="button"
             onClick={onToggleFullscreen}
             title="Tela cheia"
             aria-label="Alternar tela cheia"
-            className="hover:text-teal-300 cursor-pointer"
+            className="w-8 h-8 -m-1.5 inline-flex items-center justify-center rounded-lg hover:text-teal-300 hover:bg-white/10 cursor-pointer"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
@@ -523,7 +526,7 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
             onClick={() => onTogglePin(participant.id)}
             title={isPinned ? "Desafixar destaque" : "Fixar em destaque"}
             aria-label={isPinned ? "Desafixar destaque" : "Fixar em destaque"}
-            className={`hover:text-amber-300 cursor-pointer ${
+            className={`w-8 h-8 -m-1.5 inline-flex items-center justify-center rounded-lg hover:text-amber-300 hover:bg-white/10 cursor-pointer ${
               isPinned ? "text-amber-400" : ""
             }`}
           >
@@ -643,6 +646,8 @@ export function MeetingRoomView({
   );
 
   const [isCallEnded, setIsCallEnded] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const announcedWaitingRef = useRef<Set<string>>(new Set());
   const [highContrastMode, setHighContrastMode] = useState(false);
   const [layoutMode, setLayoutMode] = useState<StageLayoutMode>("auto");
   const [pinnedParticipantId, setPinnedParticipantId] = useState<string | null>(
@@ -1230,11 +1235,18 @@ export function MeetingRoomView({
         } else if (payload.type === "WAITING_LIST_SYNC") {
           setWaitingGuests(payload.waitingList);
           setIsWaitingRoomEnabled(payload.waitingRoomEnabled);
-          if (payload.waitingList.length > 0) {
+          const freshGuests = payload.waitingList.filter(
+            (g) => !announcedWaitingRef.current.has(g.id)
+          );
+          announcedWaitingRef.current = new Set(
+            payload.waitingList.map((g) => g.id)
+          );
+          if (freshGuests.length > 0) {
             showToast(
-              `${payload.waitingList[payload.waitingList.length - 1].name} aguarda na Sala de Espera`,
+              `${freshGuests[freshGuests.length - 1].name} aguarda na Sala de Espera`,
               true
             );
+            void playSpeakerTestChime(); // o organizador pode estar em outra aba
           }
         } else if (payload.type === "HOST_MUTE_ALL") {
           muteLocalMicSilently(
@@ -2086,6 +2098,29 @@ export function MeetingRoomView({
     );
   }, [isRecordingLocal]);
 
+  // Gravando: evita fechar a aba/janela sem querer (perderia o encerramento limpo).
+  useEffect(() => {
+    if (!isRecordingLocal) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isRecordingLocal]);
+
+  // Título da aba identifica a sala e mostra convidados esperando (várias abas abertas).
+  const waitingCount = waitingGuests.length;
+  useEffect(() => {
+    if (inPreJoinLobby || isCallEnded) return;
+    document.title = `${
+      waitingCount > 0 ? `(${waitingCount}) Aguardando · ` : ""
+    }Sala ${roomCode} · FREETING`;
+    return () => {
+      document.title = "FREETING";
+    };
+  }, [inPreJoinLobby, isCallEnded, roomCode, waitingCount]);
+
   const remoteRecorders = useMemo(
     () => participants.filter((p) => p.isRecording && !p.isLocal),
     [participants]
@@ -2269,6 +2304,14 @@ export function MeetingRoomView({
     setShowLocalScreenPreview(false);
     webrtcEngineRef.current?.disconnect();
     setIsCallEnded(true);
+  };
+
+  const requestLeave = () => {
+    if (recordingSession) {
+      setShowLeaveConfirm(true);
+    } else {
+      void handleEndCall();
+    }
   };
 
   const handleCopyRoomLink = async () => {
@@ -3356,7 +3399,7 @@ export function MeetingRoomView({
                   onClick={handleCopyRoomLink}
                   title="Copiar link da sala"
                   aria-label="Copiar link da sala"
-                  className="text-teal-400 hover:text-teal-300 p-1 cursor-pointer shrink-0"
+                  className="text-teal-400 hover:text-teal-300 p-2 -m-1 rounded-lg cursor-pointer shrink-0"
                 >
                   {copiedLink ? (
                     <Check className="w-4 h-4" />
@@ -4087,7 +4130,7 @@ export function MeetingRoomView({
 
           <button
             type="button"
-            onClick={handleEndCall}
+            onClick={requestLeave}
             aria-label="Encerrar e sair da chamada"
             className="w-15 h-12 rounded-2xl bg-rose-600 active:bg-rose-500 text-white flex items-center justify-center shadow-md cursor-pointer"
           >
@@ -4878,7 +4921,7 @@ export function MeetingRoomView({
           {/* 9. Distinct Ruby End-Call Button (Universal Right-End Anchor) */}
           <button
             type="button"
-            onClick={handleEndCall}
+            onClick={requestLeave}
             aria-label="Sair e encerrar chamada"
             title="Sair da chamada"
             className="h-11 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md transition-colors cursor-pointer ml-1"
@@ -4947,6 +4990,46 @@ export function MeetingRoomView({
           </button>
         </div>
       </footer>
+
+      {showLeaveConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="leave-confirm-title"
+          aria-describedby="leave-confirm-desc"
+          className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4"
+        >
+          <DialogBehavior onClose={() => setShowLeaveConfirm(false)} />
+          <div className="w-full max-w-sm rounded-3xl bg-[#151A23] ring-1 ring-white/10 p-5 shadow-2xl space-y-4 text-white">
+            <h3 id="leave-confirm-title" className="text-lg font-bold">
+              Sair da reunião?
+            </h3>
+            <p id="leave-confirm-desc" className="text-sm text-slate-300">
+              Você está gravando. Ao sair, a gravação será finalizada e baixada
+              neste dispositivo.
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLeaveConfirm(false)}
+                className="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold cursor-pointer"
+              >
+                Continuar na reunião
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLeaveConfirm(false);
+                  void handleEndCall();
+                }}
+                className="h-11 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold cursor-pointer"
+              >
+                Sair e salvar gravação
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: Atalhos de Teclado & Acessibilidade WCAG */}
       {showShortcutsModal && (

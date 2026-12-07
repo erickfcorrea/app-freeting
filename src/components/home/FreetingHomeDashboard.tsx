@@ -154,6 +154,8 @@ export function FreetingHomeDashboard() {
   // Schedule Form State
   const [newTitle, setNewTitle] = useState("");
   const [newStartTime, setNewStartTime] = useState("19:00");
+  const [newDate, setNewDate] = useState("");
+  const [newEndTime, setNewEndTime] = useState("");
   const [newDescription, setNewDescription] = useState("");
 
   // Meetings, Recordings & LGPD Consent
@@ -424,6 +426,8 @@ export function FreetingHomeDashboard() {
   const handleOpenScheduleModal = () => {
     setNewTitle("");
     setNewStartTime("19:00");
+    setNewDate(selectedDateIso);
+    setNewEndTime("");
     setNewDescription("");
     setShowScheduleModal(true);
   };
@@ -435,9 +439,9 @@ export function FreetingHomeDashboard() {
       id: `mtg_${Date.now()}`,
       title: newTitle.trim() || "Reunião FREETING",
       roomCode: code,
-      dateIso: selectedDateIso,
+      dateIso: newDate || selectedDateIso,
       startTime: newStartTime,
-      endTime: "",
+      endTime: newEndTime && newEndTime > newStartTime ? newEndTime : "",
       hostName: "Organizador",
       status: "SCHEDULED",
       unlimitedRecordingEnabled: true,
@@ -445,6 +449,10 @@ export function FreetingHomeDashboard() {
     };
     await persistMeetings([...meetings, created], created);
     setShowScheduleModal(false);
+    if (created.dateIso !== selectedDateIso) {
+      const [y, m, d] = created.dateIso.split("-").map(Number);
+      setSelectedDate(new Date(y, m - 1, d)); // mostra a data em que a reunião foi agendada
+    }
     announce(`Reunião ${created.title} agendada para ${created.startTime}.`);
   };
 
@@ -900,7 +908,7 @@ export function FreetingHomeDashboard() {
                 <button
                   type="button"
                   onClick={() => setShowSecurityModal(true)}
-                  className="shrink-0 font-semibold underline underline-offset-2 cursor-pointer"
+                  className="shrink-0 min-h-8 px-2 -mr-2 font-semibold underline underline-offset-2 cursor-pointer"
                 >
                   LGPD
                 </button>
@@ -914,9 +922,10 @@ export function FreetingHomeDashboard() {
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center justify-between sm:justify-start gap-2.5">
-                  <h1 className="text-lg sm:text-xl font-bold capitalize">
+                  <h1 className="sr-only">Reuniões</h1>
+                  <h2 className="text-lg sm:text-xl font-bold first-letter:uppercase">
                     {formatPortugueseDateHeader(selectedDate)}
-                  </h1>
+                  </h2>
                   <button
                     type="button"
                     onClick={() => setSelectedDate(new Date())}
@@ -1294,7 +1303,7 @@ export function FreetingHomeDashboard() {
         >
           <DialogBehavior onClose={() => setPreviewRecordingUrl(null)} />
           <div
-            className={`rounded-t-3xl sm:rounded-3xl max-w-3xl w-full p-5 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
+            className={`rounded-t-3xl sm:rounded-3xl max-w-3xl w-full p-5 safe-bottom-sheet shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold truncate pr-2">
@@ -1331,7 +1340,7 @@ export function FreetingHomeDashboard() {
         >
           <DialogBehavior onClose={() => setLaterRoomCode(null)} />
           <div
-            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl animate-sheet-up ${cardClass}`}
+            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom-sheet shadow-2xl animate-sheet-up ${cardClass}`}
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">Link da sua reunião</h3>
@@ -1434,7 +1443,7 @@ export function FreetingHomeDashboard() {
           <DialogBehavior onClose={() => setShowScheduleModal(false)} />
           <form
             onSubmit={handleSaveScheduledMeeting}
-            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
+            className={`rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 safe-bottom-sheet shadow-2xl space-y-4 animate-sheet-up ${cardClass}`}
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold">Agendar reunião</h3>
@@ -1449,11 +1458,13 @@ export function FreetingHomeDashboard() {
             </div>
             <div>
               <label
+                htmlFor="sched-title"
                 className={`block text-xs font-semibold mb-1 ${mutedClass}`}
               >
                 Título da reunião
               </label>
               <input
+                id="sched-title"
                 type="text"
                 required
                 value={newTitle}
@@ -1463,40 +1474,64 @@ export function FreetingHomeDashboard() {
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div>
+              <div className="col-span-2">
                 <label
+                  htmlFor="sched-date"
                   className={`block text-xs font-semibold mb-1 ${mutedClass}`}
                 >
                   Data
                 </label>
                 <input
-                  type="text"
-                  disabled
-                  value={formatPortugueseDateHeader(selectedDate)}
-                  className={`w-full rounded-xl px-3.5 py-3 text-base sm:text-sm opacity-75 ${subtleBoxClass}`}
+                  id="sched-date"
+                  type="date"
+                  required
+                  value={newDate}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  className={`w-full rounded-xl px-3.5 py-3 text-base sm:text-sm focus:outline-none ${subtleBoxClass}`}
                 />
               </div>
               <div>
                 <label
+                  htmlFor="sched-start"
                   className={`block text-xs font-semibold mb-1 ${mutedClass}`}
                 >
-                  Horário
+                  Início
                 </label>
                 <input
+                  id="sched-start"
                   type="time"
+                  required
                   value={newStartTime}
                   onChange={(e) => setNewStartTime(e.target.value)}
+                  className={`w-full rounded-xl px-3.5 py-3 font-mono-tabular text-base sm:text-sm focus:outline-none ${subtleBoxClass}`}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="sched-end"
+                  className={`block text-xs font-semibold mb-1 ${mutedClass}`}
+                >
+                  Término (opcional)
+                </label>
+                <input
+                  id="sched-end"
+                  type="time"
+                  min={newStartTime}
+                  value={newEndTime}
+                  onChange={(e) => setNewEndTime(e.target.value)}
                   className={`w-full rounded-xl px-3.5 py-3 font-mono-tabular text-base sm:text-sm focus:outline-none ${subtleBoxClass}`}
                 />
               </div>
             </div>
             <div>
               <label
+                htmlFor="sched-desc"
                 className={`block text-xs font-semibold mb-1 ${mutedClass}`}
               >
                 Descrição (opcional)
               </label>
               <textarea
+                id="sched-desc"
                 rows={2}
                 value={newDescription}
                 onChange={(e) => setNewDescription(e.target.value)}
@@ -1531,7 +1566,7 @@ export function FreetingHomeDashboard() {
         >
           <DialogBehavior onClose={() => setShowSecurityModal(false)} />
           <div
-            className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto animate-sheet-up ${cardClass}`}
+            className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom-sheet shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto animate-sheet-up ${cardClass}`}
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold flex items-center gap-2">
