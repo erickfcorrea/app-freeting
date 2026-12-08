@@ -1622,6 +1622,16 @@ export function MeetingRoomView({
     );
   }, [visibleGridParticipants]);
 
+  // Em P2P: cada colega fica sabendo como aparece aqui e manda o vídeo na qualidade certa
+  useEffect(() => {
+    webrtcEngineRef.current?.setLocalView({
+      pinnedId: pinnedParticipantId,
+      screenSharerId: isScreenSharing ? null : remoteScreenSharer?.id ?? null,
+      thumbnailsHidden: hideFilmstripDuringShare,
+      dataSaver: lowDataMode,
+    });
+  }, [pinnedParticipantId, remoteScreenSharer?.id, isScreenSharing, hideFilmstripDuringShare, lowDataMode, inPreJoinLobby, isCallEnded]);
+
   // Em SFU: fixar/destaque e economia de dados escolhem a camada de vídeo recebida
   useEffect(() => {
     webrtcEngineRef.current?.setLayerHints({
@@ -2108,6 +2118,7 @@ export function MeetingRoomView({
             <span>
               {participants.length} pessoas na sala: como cada pessoa envia vídeo para
               todas as outras, a chamada pode travar em conexões mais fracas.
+              Recomendado até 8 pessoas com câmera ligada.
             </span>
             <button
               type="button"
