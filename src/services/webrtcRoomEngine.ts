@@ -934,6 +934,17 @@ export class FreetingWebRtcRoomEngine {
       }
     };
 
+    // Renegociação: faixas criadas antes da oferta do outro lado (addTransceiver) não são
+    // reaproveitadas pelo navegador ao responder, e ficam sem negociar. O navegador avisa com
+    // "negotiationneeded"; sem tratar isso, a câmera de quem respondeu nunca chegava ao outro.
+    // A oferta inicial é de quem chama ensurePeerConnection com shouldCreateOffer; aqui só
+    // renegociamos depois que a conexão já teve uma negociação completa.
+    pc.onnegotiationneeded = () => {
+      if (this.isDisconnecting) return;
+      if (!pc.remoteDescription || pc.signalingState !== "stable") return;
+      void this.negotiateOfferWithPeer(remotePeerId, pc);
+    };
+
     pc.ontrack = (ev) => {
       if (this.isDisconnecting) return;
       if (ev.streams && ev.streams[0]) {
