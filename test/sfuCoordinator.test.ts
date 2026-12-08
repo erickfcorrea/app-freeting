@@ -82,6 +82,11 @@ const flush = () => new Promise<void>((r) => setImmediate(r));
 const settle = async () => {
   for (let i = 0; i < 20; i++) await flush();
 };
+/** WebCrypto roda fora do loop de eventos: espera o resultado em vez de contar voltas. */
+const waitFor = async (cond: () => boolean, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+};
 const newLog = (): Log => ({ notices: [], leaves: 0, rebuilds: 0, sent: [], starts: 0 });
 
 test("room on SFU + start fails twice: one retry after 3 s, then fatal notice and leave", async (t) => {
@@ -228,7 +233,7 @@ test("captions in a room on SFU: queued without key, sealed with key, opened on 
   const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
   tap!.setSendKey(1, key);
   tap!.setReceiveKey(1, key);
-  await settle();
+  await waitFor(() => log.sent.length >= 1);
   assert.equal(log.sent.length, 1);
   const out = log.sent[0] as { type: string; entry: { text: string; speakerName: string } };
   assert.equal(out.type, "CAPTION");
@@ -238,7 +243,7 @@ test("captions in a room on SFU: queued without key, sealed with key, opened on 
 
   // with key: sent sealed straight away
   c.sendCaption({ ...entry, id: "cap_2" });
-  await settle();
+  await waitFor(() => log.sent.length >= 2);
   assert.equal(log.sent.length, 2);
   assert.ok(!JSON.stringify(log.sent).includes("fala secreta"));
 
@@ -247,7 +252,7 @@ test("captions in a room on SFU: queued without key, sealed with key, opened on 
   assert.equal(c.isSealedCaption(sealed), true);
   assert.equal(c.isSealedCaption(entry), false);
   c.receiveSealedCaption(sealed);
-  await settle();
+  await waitFor(() => (log.captions?.length ?? 0) > 0);
   assert.deepEqual(log.captions, ["fala secreta"]);
 });
 
@@ -294,7 +299,7 @@ test("sealed chat after the return to P2P: opened with a held key, otherwise dro
   tap!.setSendKey(1, key);
   tap!.setReceiveKey(1, key);
   c.sendChat({ id: "m1", senderId: "peer_a", senderName: "A", text: "ola", timestamp: "" });
-  await settle();
+  await waitFor(() => log.sent.length > 0);
   const sealedText = (log.sent[0] as { message: { text: string } }).message.text;
   assert.ok(sealedText.startsWith("e2ee1:"));
 
@@ -303,7 +308,7 @@ test("sealed chat after the return to P2P: opened with a held key, otherwise dro
   const late = { id: "m1", senderId: "peer_b", senderName: "B", text: sealedText, timestamp: "" };
   assert.equal(c.isSealedChat(late), true);
   c.receiveSealedChat(late);
-  await settle();
+  await waitFor(() => delivered.length > 0);
   assert.deepEqual(delivered, ["ola"]);
 
   // A key we never had: dropped silently
