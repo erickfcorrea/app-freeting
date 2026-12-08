@@ -3,6 +3,12 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
+  SFU_CHAT_MAX_BYTES,
+  TRANSPORT_TEXTS,
+  chatBudget,
+  describeNotice,
+} from "./transportUi";
+import {
   MonitorUp,
   Smile,
   Captions,
@@ -11,6 +17,7 @@ import {
   MessageSquare,
   LayoutGrid,
   Lock,
+  LockKeyhole,
   Info,
   Users,
   UserPlus,
@@ -211,6 +218,11 @@ export function MeetingRoomView({
 
   // Multi-Participant Scaling & Performance States
   const [lowDataMode, setLowDataMode] = useState(false);
+  // Transporte da sala: P2P direto ou SFU com E2EE (avisos locais do motor)
+  const [transportMode, setTransportMode] = useState<"p2p" | "sfu">("p2p");
+  const [e2eeActive, setE2eeActive] = useState(false);
+  const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
+  const [endNotice, setEndNotice] = useState<string | null>(null);
   const [desktopGridDensity, setDesktopGridDensity] =
     useState<DesktopGridDensity>(9);
   const [galleryPage, setGalleryPage] = useState<number>(0);
@@ -860,13 +872,20 @@ export function MeetingRoomView({
           });
         } else if (payload.type === "REACTION") {
           spawnReaction(payload.emoji, payload.senderName);
-        } else if (
-          payload.type === "TRANSPORT_NOTICE" &&
-          (payload.kind === "quota-ended" ||
-            (payload.kind === "sfu-unavailable" && payload.fatal))
-        ) {
-          // Mesmo caminho de "sair": finaliza a gravação local normalmente.
-          void endCallRef.current?.();
+        } else if (payload.type === "TRANSPORT_STATE") {
+          setTransportMode(payload.mode);
+          setE2eeActive(payload.e2ee);
+        } else if (payload.type === "TRANSPORT_NOTICE") {
+          const ui = describeNotice(payload.kind, payload.fatal);
+          if (ui.dataSaver) setLowDataMode(true);
+          if (ui.banner) setQuotaBanner(ui.text);
+          if (ui.endCall) {
+            setEndNotice(ui.text);
+            // Mesmo caminho de "sair": finaliza a gravação local normalmente.
+            void endCallRef.current?.();
+          } else if (!ui.banner) {
+            showToast(ui.text, true);
+          }
         } else if (payload.type === "CAPTION") {
           setCaptions((prev) => {
             if (prev.some((c) => c.id === payload.entry.id)) return prev;
@@ -1307,6 +1326,14 @@ export function MeetingRoomView({
     e.preventDefault();
     if (!chatDraft.trim()) return;
     const userText = maskPersonalDataInText(chatDraft.trim(), lgpdAutoMask);
+    // Em SFU o chat vai cifrado e acima de ~1400 bytes seria truncado: bloqueia o envio.
+    if (chatBudget(userText, transportMode).overLimit) {
+      showToast(
+        `Mensagem longa demais para a sala criptografada (máximo ${SFU_CHAT_MAX_BYTES} bytes).`,
+        true
+      );
+      return;
+    }
     const localSenderName =
       displayName.trim() || (isCreatorRole ? "Organizador" : "Participante");
     const nowTime = getCurrentTimeLabel();
@@ -1752,6 +1779,14 @@ export function MeetingRoomView({
           <h1 className="text-2xl sm:text-3xl font-bold">
             Você saiu da reunião
           </h1>
+          {endNotice && (
+            <p
+              role="alert"
+              className="text-sm text-amber-100 bg-amber-950/60 ring-1 ring-amber-400/30 rounded-xl px-4 py-3"
+            >
+              {endNotice}
+            </p>
+          )}
           <p className="text-sm text-slate-300">
             Sala <code className="text-teal-300 font-mono-tabular font-bold">{roomCode}</code> ·
             Duração:{" "}
@@ -1764,6 +1799,8 @@ export function MeetingRoomView({
             <button
               type="button"
               onClick={() => {
+                setEndNotice(null);
+                setQuotaBanner(null);
                 setIsCallEnded(false);
                 setInPreJoinLobby(true);
               }}
@@ -1859,6 +1896,20 @@ export function MeetingRoomView({
             <span className="truncate">{roomCode}</span>
             <Info className="w-3.5 h-3.5 text-slate-300 shrink-0" />
           </button>
+
+          {transportMode === "sfu" && e2eeActive && (
+            <span
+              role="img"
+              aria-label={TRANSPORT_TEXTS.e2eeActive}
+              title={TRANSPORT_TEXTS.e2eeActive}
+              className="bg-emerald-500/15 ring-1 ring-emerald-400/35 text-emerald-300 px-2 py-0.5 rounded-lg text-[10px] font-bold flex items-center gap-1 shrink-0"
+            >
+              <LockKeyhole className="w-3 h-3" aria-hidden="true" />
+              <span className="hidden sm:inline" aria-hidden="true">
+                Criptografia de ponta a ponta
+              </span>
+            </span>
+          )}
 
           {isRoomLocked && (
             <span
@@ -2029,7 +2080,18 @@ export function MeetingRoomView({
         </div>
       )}
 
-      {participants.length >= LARGE_MESH_THRESHOLD &&
+      {quotaBanner && !inPreJoinLobby && !isCallEnded && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 px-3 py-1.5 bg-amber-950/85 border-b border-amber-400/30 text-amber-100 text-xs font-semibold flex items-center justify-center gap-2 text-center"
+        >
+          <span>{quotaBanner}</span>
+        </div>
+      )}
+
+      {transportMode === "p2p" &&
+        participants.length >= LARGE_MESH_THRESHOLD &&
         !lowDataMode &&
         !largeMeshDismissed &&
         !isCallEnded && (
@@ -2466,6 +2528,7 @@ export function MeetingRoomView({
                     chatFileInputRef={chatFileInputRef}
                     chatEndRef={chatEndRef}
                     handleSendChat={handleSendChat}
+                    transportMode={transportMode}
                     handleSelectFileP2P={handleSelectFileP2P}
                   />
                 )}

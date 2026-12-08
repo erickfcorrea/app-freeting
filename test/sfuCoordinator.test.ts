@@ -15,6 +15,7 @@ type Log = {
   rebuilds: number;
   sent: unknown[];
   starts: number;
+  states?: string[];
 };
 
 function fakeHost(log: Log, opts: { peers: string[]; p2pLive: string[] }): SfuHost {
@@ -26,6 +27,7 @@ function fakeHost(log: Log, opts: { peers: string[]; p2pLive: string[] }): SfuHo
     outboundStream: () => ({}) as MediaStream,
     sendToHub: (sig) => log.sent.push(sig),
     notice: (kind, fatal) => log.notices.push(fatal ? { kind, fatal } : { kind }),
+    state: (mode, e2ee) => log.states?.push(`${mode}:${e2ee}`),
     remoteStream: () => {},
     remotePeers: () => opts.peers.map((id) => ({ id, isScreenSharing: false })),
     visiblePeerIds: () => null,
@@ -150,4 +152,37 @@ test("sealed chat with no keys yet is held, not shown as e2ee1: text", async () 
   c.receiveSealedChat(msg);
   await flush();
   assert.deepEqual(delivered, []);
+});
+
+test("UI state: sfu without key, then with key, then back to p2p (deduplicated)", async () => {
+  const log = newLog();
+  log.states = [];
+  let tap: import("../src/services/rtc/sfuCoordinator").KeyTap | null = null;
+  const deps: SfuDeps = {
+    supportsE2ee: () => true,
+    createKeySink: () => sink,
+    createPieces: (o) => {
+      tap = o.keys as import("../src/services/rtc/sfuCoordinator").KeyTap;
+      return {
+        e2ee: { start: async () => {}, onSignal: async () => {}, onPeerLeft: async () => {}, stop: () => {} },
+        transport: {
+          start: async () => {},
+          stop: async () => {},
+          onRemoteTracks: async () => {},
+          onRemoteTracksRemoved: async () => {},
+          setLayers: async () => {},
+          replaceLocal: async () => {},
+        },
+      };
+    },
+  };
+  const c = new SfuCoordinator(fakeHost(log, { peers: [], p2pLive: [] }), deps);
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "sfu" });
+  await flush();
+  assert.deepEqual(log.states, ["sfu:false"]);
+  tap!.setReceiveKey(1, {} as CryptoKey);
+  tap!.setSendKey(1, {} as CryptoKey);
+  assert.deepEqual(log.states, ["sfu:false", "sfu:true"]);
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "p2p" });
+  assert.deepEqual(log.states, ["sfu:false", "sfu:true", "p2p:false"]);
 });

@@ -41,6 +41,8 @@ export interface SfuHost {
   sendToHub(signal: E2eeOutgoing | { type: "CHAT_MESSAGE"; message: RoomChatMessage }): void;
   /** `fatal`: the call cannot go on and the UI leaves through its normal path. */
   notice(kind: TransportNoticeKind, fatal?: boolean): void;
+  /** Room mode and whether an E2EE key is installed; only called when either changes. */
+  state?(mode: TransportMode, e2ee: boolean): void;
   remoteStream(peerId: string, stream: MediaStream): void;
   remotePeers(): { id: string; isScreenSharing: boolean }[];
   visiblePeerIds(): Set<string> | null;
@@ -154,6 +156,7 @@ export class SfuCoordinator {
   private dataSaver = false;
   private pinnedPeerId: string | null = null;
   private capped = false;
+  private lastState = "p2p:false";
 
   /** P2P → SFU: peers whose P2P connection waits for their SFU media. */
   private readonly breakPending = new Set<string>();
@@ -177,6 +180,15 @@ export class SfuCoordinator {
   /** The room's mode: drives P2P creation, chat sealing and file transfer in the engine. */
   get mode(): TransportMode {
     return this.roomMode;
+  }
+
+  /** Tells the UI about mode / key changes (deduplicated). */
+  private emitState(): void {
+    const e2ee = this.roomMode === "sfu" && Boolean(this.keys && (this.keys.send || this.keys.recv.size > 0));
+    const key = `${this.roomMode}:${e2ee}`;
+    if (key === this.lastState) return;
+    this.lastState = key;
+    this.host.state?.(this.roomMode, e2ee);
   }
 
   /** Video cap after a quota return (maxBitrate 150 kbps, scale 4). */
@@ -266,6 +278,7 @@ export class SfuCoordinator {
       this.clearRetry();
       this.stopSfuPieces();
       this.roomMode = "p2p";
+      this.emitState();
     }
     if (roomMode === "sfu") return this.onTransportMode({ mode: "sfu" });
     return true;
@@ -294,6 +307,7 @@ export class SfuCoordinator {
     this.stopSfuPieces(); // a return to P2P may still hold the old pair
     this.roomMode = "sfu";
     this.capped = false;
+    this.emitState();
     this.attemptStart(++this.generation, 1);
     return true;
   }
@@ -398,6 +412,7 @@ export class SfuCoordinator {
     this.clearBreak();
     this.clearRetry();
     this.roomMode = "p2p";
+    this.emitState();
     if (quota) {
       this.capped = true;
       this.dataSaver = true;
@@ -451,6 +466,7 @@ export class SfuCoordinator {
     this.keys = null;
     this.sfuStreams.clear();
     this.publishers.clear();
+    this.emitState();
     if (transport) void transport.stop().catch(() => {});
     if (e2ee) e2ee.stop();
   }
@@ -550,6 +566,7 @@ export class SfuCoordinator {
   }
 
   private onKey(side: "send" | "recv"): void {
+    this.emitState();
     if (side === "send") {
       const queued = this.outbox;
       this.outbox = [];

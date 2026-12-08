@@ -112,6 +112,12 @@ export type RoomSignalPayload =
       fatal?: boolean;
     }
   | {
+      /** Modo de transporte da sala e se a chave E2EE já está instalada (local, nunca pela rede). */
+      type: "TRANSPORT_STATE";
+      mode: TransportMode;
+      e2ee: boolean;
+    }
+  | {
       type: "WAITING_ROOM_STATE";
       enabled: boolean;
     }

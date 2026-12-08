@@ -117,6 +117,7 @@ export class FreetingWebRtcRoomEngine {
         this.onSignalCallback(
           fatal ? { type: "TRANSPORT_NOTICE", kind, fatal } : { type: "TRANSPORT_NOTICE", kind }
         ),
+      state: (mode, e2ee) => this.onSignalCallback({ type: "TRANSPORT_STATE", mode, e2ee }),
       remoteStream: (peerId, stream) => this.onRemoteStreamCallback(peerId, stream),
       remotePeers: () =>
         Array.from(this.knownRoster.values())
