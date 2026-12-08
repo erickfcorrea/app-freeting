@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decryptFrame, encryptFrame, unencryptedBytes } from "../src/services/rtc/e2ee/frameCrypto";
+import { decryptFrame, encryptFrame } from "../src/services/rtc/e2ee/frameCrypto";
 
 const newKey = () =>
   crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
@@ -12,13 +12,6 @@ const frame = (n: number) => {
 };
 
 describe("frameCrypto", () => {
-  it("unencryptedBytes segue o layout de cabeçalho claro", () => {
-    assert.equal(unencryptedBytes("audio", false), 1);
-    assert.equal(unencryptedBytes("audio", true), 1);
-    assert.equal(unencryptedBytes("video", true), 10);
-    assert.equal(unencryptedBytes("video", false), 3);
-  });
-
   it("ida e volta de quadro de vídeo-chave preserva os 10 bytes em claro", async () => {
     const key = await newKey();
     const original = frame(200);

@@ -44,14 +44,8 @@ test("chatBudget: SFU shows the counter only near the limit and blocks above it"
 });
 
 test("describeNotice maps each kind to its UI behaviour", () => {
-  assert.deepEqual(describeNotice("quota-ended"), {
-    text: TRANSPORT_TEXTS.quotaEnded,
-    endCall: true,
-    dataSaver: false,
-    banner: false,
-  });
-  assert.deepEqual(describeNotice("quota-p2p"), {
-    text: TRANSPORT_TEXTS.quotaP2p,
+  assert.deepEqual(describeNotice("livekit-unavailable"), {
+    text: TRANSPORT_TEXTS.livekitUnavailable,
     endCall: false,
     dataSaver: true,
     banner: true,
@@ -69,13 +63,10 @@ test("describeNotice maps each kind to its UI behaviour", () => {
 
 test("fixed texts are verbatim", () => {
   assert.equal(
-    TRANSPORT_TEXTS.quotaEnded,
-    "Cota mensal gratuita de salas grandes esgotada. A reunião foi encerrada e volta a ficar disponível no próximo mês."
+    TRANSPORT_TEXTS.livekitUnavailable,
+    "Salas grandes indisponíveis no momento. A chamada continua direto entre os participantes, com qualidade reduzida."
   );
-  assert.equal(
-    TRANSPORT_TEXTS.quotaP2p,
-    "A cota gratuita de salas grandes deste mês acabou. A reunião continua no modo padrão, com qualidade reduzida."
-  );
+  assert.ok(!Object.values(TRANSPORT_TEXTS).some((t) => t.includes("Cota")));
   assert.equal(
     TRANSPORT_TEXTS.e2eeUnsupported,
     "Seu navegador não suporta criptografia de ponta a ponta. Atualize-o para entrar nesta sala."

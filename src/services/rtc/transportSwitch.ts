@@ -10,7 +10,7 @@ export type TransportSwitch = "noop" | "start-sfu" | "return-p2p";
 /** What the engine must do on a hub TRANSPORT_MODE, given its current mode. */
 export function resolveTransportSwitch(
   current: TransportMode,
-  msg: { mode: TransportMode; reason?: "quota" }
+  msg: { mode: TransportMode; reason?: "unavailable" }
 ): TransportSwitch {
   if (msg.mode === current) return "noop";
   return msg.mode === "sfu" ? "start-sfu" : "return-p2p";

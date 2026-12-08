@@ -1,24 +1,17 @@
 /**
- * Per-frame AES-GCM encryption for insertable streams / RTCRtpScriptTransform.
+ * AES-GCM sealing used for chat and captions in large rooms (media is encrypted
+ * by LiveKit's own worker).
  *
- * Encrypted frame layout:
+ * Layout:
  *   [clear header (clearBytes)][ciphertext + 16-byte tag][iv (12 bytes)][keyId (1 byte)]
  *
- * The clear header is left readable so the SFU/decoder can still parse codec
- * framing (e.g. VP8 payload descriptor), and it is bound to the ciphertext as
- * AES-GCM additionalData, so tampering with it makes decryption fail.
+ * The clear header (0 bytes for chat) is bound to the ciphertext as AES-GCM
+ * additionalData, so tampering with it makes decryption fail.
  */
 
 export const IV_LENGTH = 12;
 const KEY_ID_LENGTH = 1;
 const TAG_LENGTH = 16;
-
-export type MediaKind = "audio" | "video";
-
-export function unencryptedBytes(kind: MediaKind, isKeyFrame: boolean): number {
-  if (kind === "audio") return 1;
-  return isKeyFrame ? 10 : 3;
-}
 
 export async function encryptFrame(
   data: ArrayBuffer,

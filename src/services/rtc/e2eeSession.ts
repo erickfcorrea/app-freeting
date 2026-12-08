@@ -4,11 +4,14 @@
  * rotates the key (keyId + 1) whenever someone leaves; a new holder always rotates,
  * since non-holders only hold non-extractable keys.
  *
- * Rotation timing: receivers install a new key at once (the worker keeps three);
- * the local sender switches to it only after `sendSwitchDelayMs` (1500 ms).
+ * Rotation timing: receivers install a new key at once (LiveKit's key ring keeps
+ * 16 indexes); the local sender switches to it only after `sendSwitchDelayMs` (1500 ms).
+ *
+ * Every installed key reaches the sink twice: as a non-extractable CryptoKey (sealed
+ * chat/captions) and as its raw bytes (LiveKit derives its frame keys from them).
+ * The raw bytes never leave this session and its sink.
  */
-import type { MediaKind } from "./e2ee/frameCrypto";
-import { generateIdentity, generateRoomKey, unwrapRoomKey, wrapRoomKey } from "./e2ee/keyExchange";
+import { generateIdentity, generateRoomKey, importRoomKey, unwrapRoomKeyRaw, wrapRoomKey } from "./e2ee/keyExchange";
 
 export type E2eeSignal =
   | { type: "E2EE_PUBKEY"; fromId: string; publicKey: string }
@@ -19,16 +22,17 @@ export type E2eeOutgoing =
   | { type: "E2EE_PUBKEY"; publicKey: string }
   | { type: "E2EE_KEY_DELIVERY"; toId: string; wrappedKey: string; iv: string; keyId: number };
 
-/** Where keys go and how transforms are attached. Browser: `createWorkerKeySink()`; tests: a fake. */
+/** Where installed keys go (the coordinator's KeyTap, which feeds the LiveKit transport). */
 export interface KeySink {
-  setReceiveKey(keyId: number, key: CryptoKey): void;
-  setSendKey(keyId: number, key: CryptoKey): void;
-  attachSender(sender: RTCRtpSender, kind: MediaKind): void;
-  attachReceiver(receiver: RTCRtpReceiver, kind: MediaKind): void;
-  close(): void;
+  /** Accept frames under this key (the sender keeps its current key). */
+  setReceiveKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void;
+  /** Start encrypting with this key. */
+  setSendKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void;
 }
 
-/** frameCrypto puts keyId in one header byte, so ids wrap at 255. */
+type InstalledKey = { keyId: number; key: CryptoKey; raw: ArrayBuffer };
+
+/** Sealed chat puts keyId in one byte, so ids wrap at 255. */
 const MAX_KEY_ID = 255;
 
 export class E2eeSession {
@@ -39,7 +43,7 @@ export class E2eeSession {
   private readonly rotateDebounceMs: number;
   private rotateTimer: ReturnType<typeof setTimeout> | null = null;
   /** Newest key waiting for the pending send switch (the deadline is not reset by newer keys). */
-  private nextSend: { keyId: number; key: CryptoKey } | null = null;
+  private nextSend: InstalledKey | null = null;
   private send: ((sig: E2eeOutgoing) => void) | null = null;
   private identity: Awaited<ReturnType<typeof generateIdentity>> | null = null;
   private readonly pubkeys = new Map<string, string>();
@@ -99,14 +103,6 @@ export class E2eeSession {
     });
   }
 
-  attachSender(sender: RTCRtpSender, kind: MediaKind): void {
-    this.sink.attachSender(sender, kind);
-  }
-
-  attachReceiver(receiver: RTCRtpReceiver, kind: MediaKind): void {
-    this.sink.attachReceiver(receiver, kind);
-  }
-
   /** Called when the hub names us holder; `peers` = currently admitted peers (excluding self). */
   becomeHolder(peers: string[]): Promise<void> {
     return this.enqueue(async () => {
@@ -141,7 +137,7 @@ export class E2eeSession {
     this.sendTimer = null;
     this.rotateTimer = null;
     this.own = null;
-    this.sink.close();
+    this.nextSend = null;
   }
 
   private enqueue(fn: () => Promise<void>, rethrow = false): Promise<void> {
@@ -166,7 +162,7 @@ export class E2eeSession {
     const { key, raw } = await generateRoomKey();
     this.own = { keyId, raw };
     this.delivered.clear();
-    this.install(keyId, key);
+    this.install({ keyId, key, raw });
     await this.deliverMissing();
   }
 
@@ -193,74 +189,37 @@ export class E2eeSession {
       this.pendingDelivery = sig;
       return;
     }
+    let raw: ArrayBuffer;
     let key: CryptoKey;
     try {
-      key = await unwrapRoomKey(sig, this.identity.keyPair.privateKey, holderKey, {
+      raw = await unwrapRoomKeyRaw(sig, this.identity.keyPair.privateKey, holderKey, {
         roomCode: this.roomCode,
         keyId: sig.keyId,
       });
+      key = await importRoomKey(raw);
     } catch {
       return; // forged, replayed or wrapped for someone else
     }
-    this.install(sig.keyId, key);
+    if (this.stopped) return;
+    this.install({ keyId: sig.keyId, key, raw });
   }
 
-  private install(keyId: number, key: CryptoKey): void {
-    this.latestKeyId = keyId;
-    this.sink.setReceiveKey(keyId, key);
+  private install(k: InstalledKey): void {
+    this.latestKeyId = k.keyId;
+    this.sink.setReceiveKey(k.keyId, k.key, k.raw);
     if (!this.hasSendKey) {
       // First key: nobody can decrypt us yet anyway, so start sending at once.
       this.hasSendKey = true;
-      this.sink.setSendKey(keyId, key);
+      this.sink.setSendKey(k.keyId, k.key, k.raw);
       return;
     }
-    this.nextSend = { keyId, key };
+    this.nextSend = k;
     if (this.sendTimer) return; // keep the original deadline; it will switch to the newest key
     this.sendTimer = setTimeout(() => {
       this.sendTimer = null;
       const next = this.nextSend;
       this.nextSend = null;
-      if (next && !this.stopped) this.sink.setSendKey(next.keyId, next.key);
+      if (next && !this.stopped) this.sink.setSendKey(next.keyId, next.key, next.raw);
     }, this.sendSwitchDelayMs);
   }
-}
-
-type ScriptTransformCtor = new (worker: Worker, options: unknown) => unknown;
-type LegacySender = RTCRtpSender & { createEncodedStreams(): { readable: ReadableStream; writable: WritableStream } };
-type LegacyReceiver = RTCRtpReceiver & { createEncodedStreams(): { readable: ReadableStream; writable: WritableStream } };
-
-/** True when the browser lacks RTCRtpScriptTransform and the PC needs `encodedInsertableStreams: true`. */
-export function needsLegacyEncodedStreams(): boolean {
-  return typeof window !== "undefined" && !("RTCRtpScriptTransform" in window);
-}
-
-/**
- * Browser sink: one worker for send transforms and one for receive transforms,
- * so a new key can be live for receiving while sending still uses the old one.
- */
-export function createWorkerKeySink(): KeySink {
-  const spawn = () => new Worker(new URL("./e2ee/e2ee.worker.ts", import.meta.url), { type: "module" });
-  const sendWorker = spawn();
-  const recvWorker = spawn();
-  const ScriptTransform = (window as unknown as { RTCRtpScriptTransform?: ScriptTransformCtor }).RTCRtpScriptTransform;
-
-  const attach = (worker: Worker, target: RTCRtpSender | RTCRtpReceiver, side: "send" | "receive", kind: MediaKind) => {
-    if (ScriptTransform) {
-      (target as unknown as { transform: unknown }).transform = new ScriptTransform(worker, { side, kind });
-      return;
-    }
-    const { readable, writable } = (target as LegacySender | LegacyReceiver).createEncodedStreams();
-    worker.postMessage({ op: "stream", side, kind, readable, writable }, [readable, writable] as unknown as Transferable[]);
-  };
-
-  return {
-    setReceiveKey: (keyId, key) => recvWorker.postMessage({ op: "setKey", keyId, raw: key }),
-    setSendKey: (keyId, key) => sendWorker.postMessage({ op: "setKey", keyId, raw: key }),
-    attachSender: (sender, kind) => attach(sendWorker, sender, "send", kind),
-    attachReceiver: (receiver, kind) => attach(recvWorker, receiver, "receive", kind),
-    close: () => {
-      sendWorker.terminate();
-      recvWorker.terminate();
-    },
-  };
 }

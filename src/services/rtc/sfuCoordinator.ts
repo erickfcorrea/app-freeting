@@ -1,22 +1,26 @@
 /**
- * SFU side of the room engine: reacts to the hub's transport messages, owns the
- * E2eeSession + SfuTransport pair, and runs the make-before-break handover in
- * both directions. The engine keeps the P2P mesh and talks to this class through
- * `SfuHost`. With no SFU configured on the api the hub never sends any of these
- * messages, so nothing here runs and P2P behaves exactly as before.
+ * Large-room side of the room engine: reacts to the hub's transport messages,
+ * owns the E2eeSession + LiveKit transport pair, and runs the make-before-break
+ * handover in both directions. The engine keeps the P2P mesh and talks to this
+ * class through `SfuHost`. With no LiveKit configured on the api the hub never
+ * sends any of these messages, so nothing here runs and P2P behaves exactly as before.
+ *
+ * Failures: when LiveKit refuses or cannot be reached (token 503 `livekit_unavailable`,
+ * a connection error, or a drop after start) the coordinator reports it to the api
+ * (`/api/livekit/unavailable`), keeps/rebuilds P2P media and waits for the hub's
+ * `TRANSPORT_MODE p2p reason "unavailable"`. Only other failures (E2EE setup, api
+ * errors, publish) are retried once after 3 s and then end the call.
  */
 import { supportsE2ee } from "./e2ee/keyExchange";
-import type { MediaKind } from "./e2ee/frameCrypto";
+import { E2eeSession, type E2eeOutgoing, type E2eeSignal, type KeySink } from "./e2eeSession";
+import { pickLayer, type Layer } from "./layerPolicy";
+import { LivekitStartError, reportLivekitUnavailable, type LivekitAuth } from "./livekitApi";
 import {
-  E2eeSession,
-  createWorkerKeySink,
-  type E2eeOutgoing,
-  type E2eeSignal,
-  type KeySink,
-} from "./e2eeSession";
-import { pickRid, type Rid } from "./layerPolicy";
+  createLazyLivekitTransport,
+  type LargeRoomTransport,
+  type LivekitTransportOptions,
+} from "./largeRoomTransport";
 import type { RoomCaptionEntry, RoomChatMessage, TransportMode, TransportNoticeKind } from "./roomTypes";
-import { SfuTransport } from "./sfuTransport";
 import {
   MAX_SEALED_CAPTION_CHARS,
   MAX_SEALED_CHAT_CHARS,
@@ -28,7 +32,7 @@ import {
 
 /** How long a handover keeps the old path when the new one has not delivered media. */
 export const MAKE_BEFORE_BREAK_MS = 8000;
-/** Delay before the single retry of a failed SFU start while the room is on the SFU. */
+/** Delay before the single retry of a failed large-room start while the room is on it. */
 export const SFU_RETRY_MS = 3000;
 const MAX_PENDING_CHATS = 50;
 const PENDING_CHAT_TTL_MS = 30_000;
@@ -37,7 +41,6 @@ export interface SfuHost {
   readonly roomCode: string;
   readonly localId: string;
   peerKey(): string;
-  iceServers(): RTCIceServer[];
   outboundStream(): MediaStream;
   /** Sends a signal to the hub only (never to the local BroadcastChannel). */
   sendToHub(
@@ -60,52 +63,28 @@ export interface SfuHost {
   rebuildP2p(): void;
   deliverChat(message: RoomChatMessage): void;
   deliverCaption(entry: RoomCaptionEntry): void;
-  /** Leaves the room (E2EE unsupported, or the SFU cannot be used while the room is on it). */
+  /** Leaves the room (E2EE unsupported, or the large room cannot be used while the room is on it). */
   leave(): void;
 }
 
-/** The SFU pair; injectable so tests can run without WebRTC or workers. */
-export type SfuPieces = {
-  e2ee: Pick<E2eeSession, "start" | "onSignal" | "onPeerLeft" | "stop">;
-  transport: Pick<
-    SfuTransport,
-    "start" | "stop" | "onRemoteTracks" | "onRemoteTracksRemoved" | "setLayers" | "replaceLocal"
-  >;
-};
+export type E2eePiece = Pick<E2eeSession, "start" | "onSignal" | "onPeerLeft" | "stop">;
 
+/** Injectable so tests can run without WebRTC, LiveKit or workers. */
 export type SfuDeps = {
   supportsE2ee: () => boolean;
-  createPieces: (o: {
-    roomCode: string;
-    localId: string;
-    peerKey: string;
-    iceServers: RTCIceServer[];
-    keys: KeySink;
-    onRemoteStream: (peerId: string, stream: MediaStream) => void;
-    onRemoteGone: (peerId: string) => void;
-  }) => SfuPieces;
-  createKeySink: () => KeySink;
+  createTransport: (o: LivekitTransportOptions) => LargeRoomTransport;
+  createE2ee: (o: { roomCode: string; selfId: string; sink: KeySink }) => E2eePiece;
+  reportUnavailable: (auth: LivekitAuth) => Promise<void>;
 };
 
 const browserDeps: SfuDeps = {
   supportsE2ee,
-  createKeySink: createWorkerKeySink,
-  createPieces: (o) => {
-    const e2ee = new E2eeSession({ roomCode: o.roomCode, selfId: o.localId, sink: o.keys });
-    const transport = new SfuTransport({
-      roomCode: o.roomCode,
-      peerId: o.localId,
-      peerKey: o.peerKey,
-      iceServers: o.iceServers,
-      e2ee,
-      onRemoteStream: o.onRemoteStream,
-      onRemoteGone: o.onRemoteGone,
-    });
-    return { e2ee, transport };
-  },
+  createTransport: (o) => createLazyLivekitTransport(o),
+  createE2ee: (o) => new E2eeSession(o),
+  reportUnavailable: reportLivekitUnavailable,
 };
 
-/** Forwards keys to the worker sink and keeps the room key on the main thread for chat. */
+/** Forwards keys to the transport and keeps the room key on the main thread for sealed chat. */
 export class KeyTap implements KeySink {
   readonly recv = new Map<number, CryptoKey>();
   send: { keyId: number; key: CryptoKey } | null = null;
@@ -115,7 +94,7 @@ export class KeyTap implements KeySink {
     private readonly onKey: (side: "send" | "recv") => void
   ) {}
 
-  setReceiveKey(keyId: number, key: CryptoKey): void {
+  setReceiveKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void {
     this.recv.delete(keyId);
     this.recv.set(keyId, key);
     while (this.recv.size > 3) {
@@ -123,26 +102,14 @@ export class KeyTap implements KeySink {
       if (oldest === undefined) break;
       this.recv.delete(oldest);
     }
-    this.inner.setReceiveKey(keyId, key);
+    this.inner.setReceiveKey(keyId, key, raw);
     this.onKey("recv");
   }
 
-  setSendKey(keyId: number, key: CryptoKey): void {
+  setSendKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void {
     this.send = { keyId, key };
-    this.inner.setSendKey(keyId, key);
+    this.inner.setSendKey(keyId, key, raw);
     this.onKey("send");
-  }
-
-  attachSender(sender: RTCRtpSender, kind: MediaKind): void {
-    this.inner.attachSender(sender, kind);
-  }
-
-  attachReceiver(receiver: RTCRtpReceiver, kind: MediaKind): void {
-    this.inner.attachReceiver(receiver, kind);
-  }
-
-  close(): void {
-    this.inner.close();
   }
 }
 
@@ -174,8 +141,8 @@ export class SfuCoordinator {
   private roomMode: TransportMode = "p2p";
   /** Bumped on every switch so a slow start cannot act after a newer decision. */
   private generation = 0;
-  private e2ee: SfuPieces["e2ee"] | null = null;
-  private transport: SfuPieces["transport"] | null = null;
+  private e2ee: E2eePiece | null = null;
+  private transport: LargeRoomTransport | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private keys: KeyTap | null = null;
   /** Receive keys of the last SFU stint: a sealed message can still arrive after the return to P2P. */
@@ -189,7 +156,6 @@ export class SfuCoordinator {
   private readonly breakPending = new Set<string>();
   private breakTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sfuStreams = new Map<string, MediaStream>();
-  private readonly publishers = new Set<string>();
 
   /** SFU → P2P: peers whose P2P media has not arrived yet. */
   private returnWaiting: Set<string> | null = null;
@@ -219,8 +185,8 @@ export class SfuCoordinator {
     this.host.state?.(this.roomMode, e2ee);
   }
 
-  /** Video cap after a quota return (maxBitrate 150 kbps, scale 4). */
-  get quotaCapped(): boolean {
+  /** Video cap after an "unavailable" return to P2P (maxBitrate 150 kbps, scale 4). */
+  get videoCapped(): boolean {
     return this.capped;
   }
 
@@ -230,41 +196,12 @@ export class SfuCoordinator {
 
   // ------------------------------------------------------------ hub messages
 
-  /** Handles TRANSPORT_MODE, SFU_*, ROOM_ENDED and E2EE_* from the hub. Returns true when consumed. */
+  /** Handles TRANSPORT_MODE and E2EE_* from the hub. Returns true when consumed. */
   handleHubMessage(msg: Record<string, unknown>): boolean {
     switch (msg.type) {
       case "TRANSPORT_MODE": {
         if (msg.mode !== "p2p" && msg.mode !== "sfu") return true;
-        this.onTransportMode({ mode: msg.mode, reason: msg.reason === "quota" ? "quota" : undefined });
-        return true;
-      }
-      case "SFU_TRACKS": {
-        const peerId = str(msg.peerId);
-        const sessionId = str(msg.sessionId, 256);
-        if (!peerId || !sessionId || !Array.isArray(msg.tracks)) return true;
-        const tracks = msg.tracks
-          .slice(0, 16)
-          .map((t: unknown) => (t && typeof t === "object" ? str((t as { trackName?: unknown }).trackName, 32) : null))
-          .filter((n): n is string => n !== null)
-          .map((trackName) => ({ trackName }));
-        if (tracks.length > 0) this.publishers.add(peerId);
-        else this.publishers.delete(peerId);
-        if (this.transport && this.roomMode === "sfu") {
-          void this.transport.onRemoteTracks({ peerId, sessionId, tracks }).catch(() => {});
-          this.refreshLayers();
-        }
-        return true;
-      }
-      case "SFU_TRACKS_REMOVED": {
-        const peerId = str(msg.peerId);
-        if (!peerId) return true;
-        this.publishers.delete(peerId);
-        this.sfuStreams.delete(peerId);
-        if (this.transport) void this.transport.onRemoteTracksRemoved({ peerId }).catch(() => {});
-        return true;
-      }
-      case "ROOM_ENDED": {
-        if (msg.reason === "quota") this.onRoomEnded();
+        this.onTransportMode({ mode: msg.mode, reason: msg.reason === "unavailable" ? "unavailable" : undefined });
         return true;
       }
       case "E2EE_PUBKEY": {
@@ -296,7 +233,7 @@ export class SfuCoordinator {
 
   /**
    * JOIN_ACK carries the room's mode. A JOIN_ACK while in SFU mode is a rejoin
-   * after the socket dropped: the hub closed our SFU session, so start over.
+   * after the socket dropped: start the large-room pair over.
    * Returns false when the engine must not join (E2EE unsupported).
    */
   onJoinAck(roomMode: TransportMode): boolean {
@@ -312,14 +249,14 @@ export class SfuCoordinator {
     return true;
   }
 
-  private onTransportMode(msg: { mode: TransportMode; reason?: "quota" }): boolean {
+  private onTransportMode(msg: { mode: TransportMode; reason?: "unavailable" }): boolean {
     const action = resolveTransportSwitch(this.roomMode, msg);
     if (action === "start-sfu") return this.startSfu();
-    if (action === "return-p2p") this.returnToP2p(msg.reason === "quota");
-    else if (action === "noop" && msg.mode === "p2p" && msg.reason === "quota") {
-      // A P2P room that would have gone to the SFU but the quota is exhausted (hub sends it once).
+    if (action === "return-p2p") this.returnToP2p(msg.reason === "unavailable");
+    else if (action === "noop" && msg.mode === "p2p" && msg.reason === "unavailable") {
+      // A P2P room that would have moved to LiveKit but it is unavailable (hub sends it once).
       this.dataSaver = true;
-      this.host.notice("quota-p2p");
+      this.host.notice("livekit-unavailable");
     }
     return true;
   }
@@ -345,52 +282,60 @@ export class SfuCoordinator {
     return true;
   }
 
+  private auth(): LivekitAuth {
+    return { roomCode: this.host.roomCode, peerId: this.host.localId, peerKey: this.host.peerKey() };
+  }
+
   private attemptStart(gen: number, attempt: number): void {
-    let pieces: SfuPieces;
+    let transport: LargeRoomTransport;
+    let e2ee: E2eePiece;
     try {
-      const keys = new KeyTap(this.deps.createKeySink(), (side) => this.onKey(side));
-      pieces = this.deps.createPieces({
-        roomCode: this.host.roomCode,
-        localId: this.host.localId,
-        peerKey: this.host.peerKey(),
-        iceServers: this.host.iceServers(),
-        keys,
+      transport = this.deps.createTransport({
+        ...this.auth(),
         onRemoteStream: (peerId, stream) => this.onSfuStream(peerId, stream),
         onRemoteGone: (peerId) => this.sfuStreams.delete(peerId),
+        onDropped: () => {
+          if (gen === this.generation && this.roomMode === "sfu") this.onUnavailable();
+        },
       });
+      const keys = new KeyTap(transport, (side) => this.onKey(side));
+      e2ee = this.deps.createE2ee({ roomCode: this.host.roomCode, selfId: this.host.localId, sink: keys });
       this.keys = keys;
-      this.e2ee = pieces.e2ee;
-      this.transport = pieces.transport;
+      this.e2ee = e2ee;
+      this.transport = transport;
     } catch {
-      this.onStartFailed(gen, attempt);
+      this.onStartFailed(gen, attempt, null);
       return;
     }
 
-    // Both start synchronously so hub messages that follow (key holder, tracks) queue behind them.
-    Promise.all([
-      pieces.e2ee.start((sig) => this.host.sendToHub(sig)),
-      pieces.transport.start(this.host.outboundStream()),
-    ])
+    // Both start synchronously so hub messages that follow (key holder, deliveries) queue behind them.
+    // The transport waits for the first room key before it connects and publishes.
+    Promise.all([e2ee.start((sig) => this.host.sendToHub(sig)), transport.start(this.host.outboundStream())])
       .then(() => {
         if (gen !== this.generation) return;
         for (const peerId of this.host.p2pMediaPeers()) this.breakPending.add(peerId);
         this.breakTimer = setTimeout(() => this.forceBreak(), MAKE_BEFORE_BREAK_MS);
         this.refreshLayers();
       })
-      .catch(() => this.onStartFailed(gen, attempt));
+      .catch((err: unknown) => this.onStartFailed(gen, attempt, err));
   }
 
   /**
-   * Room on the SFU: retry once after 3 s, then leave the call (fatal notice).
    * Room back on P2P: make sure everyone has P2P media.
+   * LiveKit unavailable: report it and stay on P2P media until the hub moves the room.
+   * Anything else with the room on LiveKit: retry once after 3 s, then leave (fatal notice).
    */
-  private onStartFailed(gen: number, attempt: number): void {
+  private onStartFailed(gen: number, attempt: number, err: unknown): void {
     if (this.roomMode === "p2p") {
       if (gen === this.generation) this.stopSfuPieces();
       this.rebuildIfMissingMedia();
       return;
     }
     if (gen !== this.generation) return;
+    if (err instanceof LivekitStartError && err.failure === "unavailable") {
+      this.onUnavailable();
+      return;
+    }
     this.stopSfuPieces();
     if (attempt === 1) {
       this.retryTimer = setTimeout(() => {
@@ -403,6 +348,19 @@ export class SfuCoordinator {
     this.outbox = [];
     this.host.notice("sfu-unavailable", true);
     this.host.leave();
+  }
+
+  /**
+   * LiveKit refused us (or dropped us). The call goes on over P2P: the api is told,
+   * the hub answers with TRANSPORT_MODE p2p/unavailable, which runs `returnToP2p`.
+   */
+  private onUnavailable(): void {
+    this.generation++;
+    this.clearBreak();
+    this.clearRetry();
+    this.stopSfuPieces();
+    void this.deps.reportUnavailable(this.auth()).catch(() => {});
+    this.rebuildIfMissingMedia();
   }
 
   private rebuildIfMissingMedia(): void {
@@ -425,7 +383,7 @@ export class SfuCoordinator {
     }
   }
 
-  /** After 8 s, close every remaining P2P link (a peer that cannot use the SFU leaves the call). */
+  /** After 8 s, close every remaining P2P link (a peer that cannot use LiveKit leaves the call). */
   private forceBreak(): void {
     this.breakTimer = null;
     for (const peerId of [...this.breakPending]) this.host.closeP2pMedia(peerId);
@@ -440,19 +398,19 @@ export class SfuCoordinator {
 
   // ------------------------------------------------------------ SFU → P2P
 
-  private returnToP2p(quota: boolean): void {
+  private returnToP2p(unavailable: boolean): void {
     this.generation++;
     this.clearBreak();
     this.clearRetry();
     this.roomMode = "p2p";
     this.emitState();
-    if (quota) {
+    if (unavailable) {
       this.capped = true;
       this.dataSaver = true;
     }
     this.host.rebuildP2p();
     this.flushOutboxInClear();
-    if (quota) this.host.notice("quota-p2p");
+    if (unavailable) this.host.notice("livekit-unavailable");
 
     const waiting = new Set(this.host.remotePeers().map((p) => p.id));
     if (waiting.size === 0) {
@@ -482,17 +440,6 @@ export class SfuCoordinator {
     this.returnWaiting = null;
   }
 
-  private onRoomEnded(): void {
-    this.generation++;
-    this.clearBreak();
-    this.clearRetry();
-    this.clearReturn();
-    this.stopSfuPieces();
-    this.roomMode = "p2p";
-    this.emitState();
-    this.host.notice("quota-ended");
-  }
-
   private stopSfuPieces(): void {
     const transport = this.transport;
     const e2ee = this.e2ee;
@@ -501,7 +448,6 @@ export class SfuCoordinator {
     if (this.keys && this.keys.recv.size > 0) this.retiredRecv = new Map(this.keys.recv);
     this.keys = null;
     this.sfuStreams.clear();
-    this.publishers.clear();
     this.emitState();
     if (transport) void transport.stop().catch(() => {});
     if (e2ee) e2ee.stop();
@@ -533,20 +479,22 @@ export class SfuCoordinator {
     const peers = this.host.remotePeers();
     const visible = this.host.visiblePeerIds();
     const visibleTiles = visible ? visible.size : peers.length + 1;
-    const byPeer: Record<string, Rid | null> = {};
+    const byPeer = new Map<string, Layer | null>();
     for (const p of peers) {
-      byPeer[p.id] =
+      byPeer.set(
+        p.id,
         visible && !visible.has(p.id)
           ? null
-          : pickRid({
+          : pickLayer({
               isPinnedOrSpotlight: this.pinnedPeerId === p.id,
               isFullscreen: false,
               visibleTiles,
               dataSaver: this.dataSaver,
               isScreen: p.isScreenSharing,
-            });
+            })
+      );
     }
-    void this.transport.setLayers(byPeer).catch(() => {});
+    this.transport.setLayers(byPeer);
   }
 
   // ------------------------------------------------------------ sealed chat

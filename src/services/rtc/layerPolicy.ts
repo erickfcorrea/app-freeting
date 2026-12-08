@@ -1,4 +1,5 @@
-export type Rid = "f" | "h" | "q";
+/** Simulcast layer wanted for one remote camera/screen tile. */
+export type Layer = "high" | "medium" | "low";
 
 export type LayerInput = {
   isPinnedOrSpotlight: boolean;
@@ -9,13 +10,13 @@ export type LayerInput = {
 };
 
 /**
- * Simulcast layer to request for one remote tile. `null` (off-page) is decided
- * by the caller, which passes it straight to `SfuTransport.setLayers`.
+ * Layer to request for one remote tile. `null` (off-page, unsubscribed) is
+ * decided by the caller, which passes it straight to the transport's `setLayers`.
  */
-export function pickRid(t: LayerInput): Rid | null {
-  if (t.isScreen) return "f";
-  if (t.dataSaver) return "q";
-  if (t.isPinnedOrSpotlight || t.isFullscreen) return "f";
-  if (t.visibleTiles <= 4) return "h";
-  return "q";
+export function pickLayer(t: LayerInput): Layer {
+  if (t.isScreen) return "high";
+  if (t.dataSaver) return "low";
+  if (t.isPinnedOrSpotlight || t.isFullscreen) return "high";
+  if (t.visibleTiles <= 4) return "medium";
+  return "low";
 }

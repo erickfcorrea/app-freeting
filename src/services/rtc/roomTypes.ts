@@ -52,20 +52,18 @@ export interface FloatingReaction {
 
 export type WaitingParticipantMeta = Omit<RoomParticipant, "stream" | "isLocal">;
 
-/** How the room's media travels: direct mesh or through the Cloudflare SFU. */
+/** How the room's media travels: direct mesh or through LiveKit (large rooms, E2EE). */
 export type TransportMode = "p2p" | "sfu";
 
 /**
  * Local-only notices about the transport (never sent over the network):
- * - `sfu-unavailable`: the SFU could not be started; the call stays on P2P.
- * - `quota-p2p`: the SFU quota ran out; back on P2P with data saver and capped video.
- * - `quota-ended`: the SFU quota ran out and the room was ended.
- * - `e2ee-unsupported`: the room is on the SFU and this browser cannot do E2EE.
+ * - `sfu-unavailable`: the large-room transport could not be started (fatal: the call ends).
+ * - `livekit-unavailable`: LiveKit refused or is down; the call goes on over P2P with data saver and capped video.
+ * - `e2ee-unsupported`: the room is on LiveKit and this browser cannot do E2EE.
  */
 export type TransportNoticeKind =
   | "sfu-unavailable"
-  | "quota-p2p"
-  | "quota-ended"
+  | "livekit-unavailable"
   | "e2ee-unsupported";
 
 export type RoomSignalPayload =
