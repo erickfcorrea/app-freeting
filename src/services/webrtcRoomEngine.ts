@@ -138,6 +138,7 @@ export class FreetingWebRtcRoomEngine {
         this.seenChatIds.add(message.id);
         this.onSignalCallback({ type: "CHAT_MESSAGE", message });
       },
+      deliverCaption: (entry) => this.onSignalCallback({ type: "CAPTION", entry }),
       leave: () => {
         if (!this.isDisconnecting) this.disconnect();
       },
@@ -1680,6 +1681,11 @@ export class FreetingWebRtcRoomEngine {
       this.seenChatIds.add(data.message.id);
     }
 
+    if (data.type === "CAPTION" && this.sfu.isSealedCaption(data.entry)) {
+      this.sfu.receiveSealedCaption(data.entry);
+      return;
+    }
+
     if (data.type === "PEER_ANNOUNCE") {
       if (data.participant.id === this.localId) return;
 
@@ -1881,6 +1887,11 @@ export class FreetingWebRtcRoomEngine {
     if (payload.type === "CHAT_MESSAGE" && this.sfu.mode === "sfu") {
       // Em SFU o chat passa pelo hub cifrado com a chave da sala (nunca em claro).
       this.sfu.sendChat(payload.message);
+      return;
+    }
+    if (payload.type === "CAPTION" && this.sfu.mode === "sfu") {
+      // Legendas (fala transcrita) também só saem cifradas em SFU.
+      this.sfu.sendCaption(payload.entry);
       return;
     }
     this.sendSignalToServer(payload);

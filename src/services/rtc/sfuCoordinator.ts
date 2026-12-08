@@ -15,9 +15,11 @@ import {
   type KeySink,
 } from "./e2eeSession";
 import { pickRid, type Rid } from "./layerPolicy";
-import type { RoomChatMessage, TransportMode, TransportNoticeKind } from "./roomTypes";
+import type { RoomCaptionEntry, RoomChatMessage, TransportMode, TransportNoticeKind } from "./roomTypes";
 import { SfuTransport } from "./sfuTransport";
 import {
+  MAX_SEALED_CAPTION_CHARS,
+  MAX_SEALED_CHAT_CHARS,
   SEALED_CHAT_PREFIX,
   openChatText,
   resolveTransportSwitch,
@@ -38,7 +40,12 @@ export interface SfuHost {
   iceServers(): RTCIceServer[];
   outboundStream(): MediaStream;
   /** Sends a signal to the hub only (never to the local BroadcastChannel). */
-  sendToHub(signal: E2eeOutgoing | { type: "CHAT_MESSAGE"; message: RoomChatMessage }): void;
+  sendToHub(
+    signal:
+      | E2eeOutgoing
+      | { type: "CHAT_MESSAGE"; message: RoomChatMessage }
+      | { type: "CAPTION"; entry: RoomCaptionEntry }
+  ): void;
   /** `fatal`: the call cannot go on and the UI leaves through its normal path. */
   notice(kind: TransportNoticeKind, fatal?: boolean): void;
   /** Room mode and whether an E2EE key is installed; only called when either changes. */
@@ -52,6 +59,7 @@ export interface SfuHost {
   /** Closes P2P media connections and connects to everyone again (lower id offers). */
   rebuildP2p(): void;
   deliverChat(message: RoomChatMessage): void;
+  deliverCaption(entry: RoomCaptionEntry): void;
   /** Leaves the room (E2EE unsupported, or the SFU cannot be used while the room is on it). */
   leave(): void;
 }
@@ -142,6 +150,23 @@ function str(v: unknown, max = 64): string | null {
   return typeof v === "string" && v.length > 0 && v.length <= max ? v : null;
 }
 
+type Sealable = { kind: "chat" | "caption"; message: RoomChatMessage };
+
+const captionAsMessage = (e: RoomCaptionEntry): RoomChatMessage => ({
+  id: e.id,
+  senderId: "caption",
+  senderName: e.speakerName,
+  text: e.text,
+  timestamp: e.timestamp,
+});
+
+const messageAsCaption = (m: RoomChatMessage): RoomCaptionEntry => ({
+  id: m.id,
+  speakerName: m.senderName,
+  text: m.text,
+  timestamp: m.timestamp,
+});
+
 export class SfuCoordinator {
   private readonly host: SfuHost;
   private readonly deps: SfuDeps;
@@ -168,8 +193,9 @@ export class SfuCoordinator {
   private returnWaiting: Set<string> | null = null;
   private returnTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private outbox: RoomChatMessage[] = [];
-  private inbox: { message: RoomChatMessage; at: number }[] = [];
+  /** Chat and captions share the sealing path; a caption travels as a message (speaker in senderName). */
+  private outbox: Sealable[] = [];
+  private inbox: { item: Sealable; at: number }[] = [];
   private chatChain: Promise<void> = Promise.resolve();
 
   constructor(host: SfuHost, deps: SfuDeps = browserDeps) {
@@ -517,20 +543,41 @@ export class SfuCoordinator {
 
   /** SFU mode: chat goes through the hub encrypted with the room key; queued until a key exists. */
   sendChat(message: RoomChatMessage): void {
-    if (!this.keys?.send) {
-      if (this.outbox.length < MAX_PENDING_CHATS) this.outbox.push(message);
-      return;
-    }
-    this.sealAndSend(message);
+    this.sendSealable({ kind: "chat", message });
   }
 
-  private sealAndSend(message: RoomChatMessage): void {
+  /** Captions (transcribed speech) are sealed exactly like chat. */
+  sendCaption(entry: RoomCaptionEntry): void {
+    this.sendSealable({ kind: "caption", message: captionAsMessage(entry) });
+  }
+
+  private sendSealable(item: Sealable): void {
+    if (!this.keys?.send) {
+      if (this.outbox.length < MAX_PENDING_CHATS) this.outbox.push(item);
+      return;
+    }
+    this.sealAndSend(item);
+  }
+
+  private sealAndSend(item: Sealable): void {
     const send = this.keys?.send;
     if (!send) return;
+    const { kind, message } = item;
     this.chatChain = this.chatChain
       .then(async () => {
-        const text = await sealChatText(message.id, message.text, send.key, send.keyId);
-        this.host.sendToHub({ type: "CHAT_MESSAGE", message: { ...message, text } });
+        const text = await sealChatText(
+          message.id,
+          message.text,
+          send.key,
+          send.keyId,
+          kind === "caption" ? MAX_SEALED_CAPTION_CHARS : MAX_SEALED_CHAT_CHARS
+        );
+        const sealed = { ...message, text };
+        this.host.sendToHub(
+          kind === "caption"
+            ? { type: "CAPTION", entry: messageAsCaption(sealed) }
+            : { type: "CHAT_MESSAGE", message: sealed }
+        );
       })
       .catch(() => {});
   }
@@ -538,7 +585,21 @@ export class SfuCoordinator {
   private flushOutboxInClear(): void {
     const queued = this.outbox;
     this.outbox = [];
-    for (const message of queued) this.host.sendToHub({ type: "CHAT_MESSAGE", message });
+    for (const { kind, message } of queued) {
+      this.host.sendToHub(
+        kind === "caption"
+          ? { type: "CAPTION", entry: messageAsCaption(message) }
+          : { type: "CHAT_MESSAGE", message }
+      );
+    }
+  }
+
+  isSealedCaption(entry: RoomCaptionEntry): boolean {
+    return this.isSealedChat(captionAsMessage(entry));
+  }
+
+  receiveSealedCaption(entry: RoomCaptionEntry): void {
+    this.receiveSealed({ kind: "caption", message: captionAsMessage(entry) });
   }
 
   /** While the room is on the SFU (or keys are up); in plain P2P a text that looks sealed is shown as is. */
@@ -548,20 +609,29 @@ export class SfuCoordinator {
 
   /** Decrypts a sealed chat; held (never shown sealed) until a key for its keyId exists. */
   receiveSealedChat(message: RoomChatMessage): void {
-    const now = Date.now();
-    this.inbox = this.inbox.filter((p) => now - p.at < PENDING_CHAT_TTL_MS && p.message.id !== message.id);
-    void this.tryOpen(message, now);
+    this.receiveSealed({ kind: "chat", message });
   }
 
-  private async tryOpen(message: RoomChatMessage, at: number): Promise<void> {
+  private receiveSealed(item: Sealable): void {
+    const now = Date.now();
+    this.inbox = this.inbox.filter(
+      (p) => now - p.at < PENDING_CHAT_TTL_MS && !(p.item.kind === item.kind && p.item.message.id === item.message.id)
+    );
+    void this.tryOpen(item, now);
+  }
+
+  private async tryOpen(item: Sealable, at: number): Promise<void> {
+    const { kind, message } = item;
     const keys = this.keys;
     const res = keys
       ? await openChatText(message.id, message.text, keys.recv)
       : ({ ok: false, reason: "missing-key" } as const);
     if (res.ok) {
-      this.host.deliverChat({ ...message, text: res.text });
+      const opened = { ...message, text: res.text };
+      if (kind === "caption") this.host.deliverCaption(messageAsCaption(opened));
+      else this.host.deliverChat(opened);
     } else if (res.reason === "missing-key" && this.inbox.length < MAX_PENDING_CHATS) {
-      this.inbox.push({ message, at });
+      this.inbox.push({ item, at });
     }
   }
 
@@ -570,12 +640,12 @@ export class SfuCoordinator {
     if (side === "send") {
       const queued = this.outbox;
       this.outbox = [];
-      for (const message of queued) this.sealAndSend(message);
+      for (const item of queued) this.sealAndSend(item);
       return;
     }
     const pending = this.inbox;
     this.inbox = [];
-    for (const p of pending) void this.tryOpen(p.message, p.at);
+    for (const p of pending) void this.tryOpen(p.item, p.at);
   }
 
   /** A data-only (file) connection closed: true when that peer needs its P2P media back. */
@@ -592,5 +662,6 @@ export class SfuCoordinator {
     this.outbox = [];
     this.inbox = [];
     this.roomMode = "p2p";
+    this.emitState();
   }
 }

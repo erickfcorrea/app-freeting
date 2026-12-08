@@ -1445,6 +1445,10 @@ export function MeetingRoomView({
     setIsScreenSharing(false);
     setShowLocalScreenPreview(false);
     webrtcEngineRef.current?.disconnect();
+    // O estado de transporte é da sala que acabou: não pode vazar para uma nova entrada.
+    setTransportMode("p2p");
+    setE2eeActive(false);
+    setQuotaBanner(null);
     setIsCallEnded(true);
   };
 
@@ -1801,6 +1805,8 @@ export function MeetingRoomView({
               onClick={() => {
                 setEndNotice(null);
                 setQuotaBanner(null);
+                setTransportMode("p2p");
+                setE2eeActive(false);
                 setIsCallEnded(false);
                 setInPreJoinLobby(true);
               }}

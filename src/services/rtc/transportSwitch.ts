@@ -22,8 +22,10 @@ export const SEALED_CHAT_PREFIX = "e2ee1:";
 export const MAX_SEALED_CHAT_CHARS = 2000;
 /** AES-GCM tag (16) + IV (12) + keyId byte (1) added by encryptFrame. */
 const FRAME_OVERHEAD = 29;
-const MAX_PLAIN_BYTES =
-  Math.floor((MAX_SEALED_CHAT_CHARS - SEALED_CHAT_PREFIX.length) / 4) * 3 - FRAME_OVERHEAD;
+/** The hub keeps at most 500 characters of caption text. */
+export const MAX_SEALED_CAPTION_CHARS = 500;
+const maxPlainBytes = (maxChars: number) =>
+  Math.floor((maxChars - SEALED_CHAT_PREFIX.length) / 4) * 3 - FRAME_OVERHEAD;
 
 function toB64(bytes: Uint8Array): string {
   let s = "";
@@ -47,8 +49,10 @@ export async function sealChatText(
   id: string,
   text: string,
   key: CryptoKey,
-  keyId: number
+  keyId: number,
+  maxChars: number = MAX_SEALED_CHAT_CHARS
 ): Promise<string> {
+  const MAX_PLAIN_BYTES = maxPlainBytes(maxChars);
   const enc = new TextEncoder();
   let chars = Array.from(text);
   let plain = enc.encode(JSON.stringify({ id, text }));
