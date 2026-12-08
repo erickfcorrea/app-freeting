@@ -122,7 +122,6 @@ export class FreetingWebRtcRoomEngine {
       roomCode: this.roomCode,
       localId: this.localId,
       peerKey: () => this.peerKey,
-      iceServers: () => this.activeIceServers,
       outboundStream: () => this.buildUnifiedOutboundStream(),
       sendToHub: (signal) => this.sendSignalToServer(signal),
       notice: (kind, fatal) =>
@@ -1477,8 +1476,8 @@ export class FreetingWebRtcRoomEngine {
             }
           }
         }
-        if (kind === "video" && this.sfu.quotaCapped) {
-          // Volta do SFU por cota: vídeo de saída no equivalente à camada "q".
+        if (kind === "video" && this.sfu.videoCapped) {
+          // Volta do LiveKit por indisponibilidade: vídeo de saída no equivalente à camada baixa.
           params.encodings[0].maxBitrate = 150_000;
           params.encodings[0].scaleResolutionDownBy = 4;
           for (let i = 1; i < params.encodings.length; i++) {

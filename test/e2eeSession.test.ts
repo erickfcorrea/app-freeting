@@ -8,16 +8,19 @@ class FakeSink implements KeySink {
   sendKeyId: number | null = null;
   sendKey: CryptoKey | null = null;
   sendHistory: number[] = [];
+  /** Raw bytes as the LiveKit transport gets them, by keyId. */
+  raw = new Map<number, ArrayBuffer>();
   /** Mirrors the worker: keeps the 3 most recent keys. */
-  setReceiveKey(keyId: number, key: CryptoKey): void {
+  setReceiveKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void {
+    this.raw.set(keyId, raw);
     this.recv.delete(keyId);
     this.recv.set(keyId, key);
     while (this.recv.size > 3) this.recv.delete(this.recv.keys().next().value as number);
   }
-  setSendKey(keyId: number, key: CryptoKey): void { this.sendKeyId = keyId; this.sendKey = key; this.sendHistory.push(keyId); }
-  attachSender(): void {}
-  attachReceiver(): void {}
-  close(): void {}
+  setSendKey(keyId: number, key: CryptoKey, raw: ArrayBuffer): void {
+    this.raw.set(keyId, raw);
+    this.sendKeyId = keyId; this.sendKey = key; this.sendHistory.push(keyId);
+  }
 }
 
 /** Minimal in-memory hub: holder tracking, pubkey store/broadcast, holder-only delivery. */
@@ -125,6 +128,24 @@ describe("E2eeSession", () => {
     await waitFor(() => b.recv.has(k + 1), 1000);
     assert.equal(b.sendKeyId, k);
     await waitFor(() => b.sendKeyId === k + 1, 1000);
+  });
+
+  it("bytes crus da chave (para o LiveKit) são iguais em todos e mudam na rotação", async () => {
+    relay = new Relay();
+    const a = await relay.join("A");
+    const b = await relay.join("B");
+    const c = await relay.join("C");
+    await waitFor(() => [a, b, c].every((s) => s.sendKeyId !== null && s.sendKeyId === a.sendKeyId));
+    const k = a.sendKeyId!;
+    const hex = (buf: ArrayBuffer | undefined) => Buffer.from(buf ?? new ArrayBuffer(0)).toString("hex");
+    assert.equal(a.raw.get(k)!.byteLength, 32);
+    assert.equal(hex(a.raw.get(k)), hex(b.raw.get(k)));
+    assert.equal(hex(a.raw.get(k)), hex(c.raw.get(k)));
+    relay.leave("C");
+    await waitFor(() => b.sendKeyId === k + 1 && a.sendKeyId === k + 1);
+    assert.equal(hex(a.raw.get(k + 1)), hex(b.raw.get(k + 1)));
+    assert.notEqual(hex(a.raw.get(k + 1)), hex(a.raw.get(k)));
+    assert.equal(c.raw.has(k + 1), false);
   });
 
   it("entrega vinda de quem não é detentor é ignorada", async () => {

@@ -6,10 +6,8 @@ export const SFU_CHAT_MAX_BYTES = 1400;
 export const CHAT_COUNTER_THRESHOLD = 200;
 
 export const TRANSPORT_TEXTS = {
-  quotaEnded:
-    "Cota mensal gratuita de salas grandes esgotada. A reunião foi encerrada e volta a ficar disponível no próximo mês.",
-  quotaP2p:
-    "A cota gratuita de salas grandes deste mês acabou. A reunião continua no modo padrão, com qualidade reduzida.",
+  livekitUnavailable:
+    "Salas grandes indisponíveis no momento. A chamada continua direto entre os participantes, com qualidade reduzida.",
   e2eeUnsupported:
     "Seu navegador não suporta criptografia de ponta a ponta. Atualize-o para entrar nesta sala.",
   sfuFatal:
@@ -68,10 +66,8 @@ export interface NoticeUi {
 
 export function describeNotice(kind: TransportNoticeKind, fatal?: boolean): NoticeUi {
   switch (kind) {
-    case "quota-ended":
-      return { text: TRANSPORT_TEXTS.quotaEnded, endCall: true, dataSaver: false, banner: false };
-    case "quota-p2p":
-      return { text: TRANSPORT_TEXTS.quotaP2p, endCall: false, dataSaver: true, banner: true };
+    case "livekit-unavailable":
+      return { text: TRANSPORT_TEXTS.livekitUnavailable, endCall: false, dataSaver: true, banner: true };
     case "e2ee-unsupported":
       return { text: TRANSPORT_TEXTS.e2eeUnsupported, endCall: true, dataSaver: false, banner: false };
     case "sfu-unavailable":

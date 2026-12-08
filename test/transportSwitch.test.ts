@@ -17,8 +17,8 @@ test("sfu + sfu -> noop", () => {
   assert.equal(resolveTransportSwitch("sfu", { mode: "sfu" }), "noop");
 });
 
-test("sfu + p2p quota -> return-p2p", () => {
-  assert.equal(resolveTransportSwitch("sfu", { mode: "p2p", reason: "quota" }), "return-p2p");
+test("sfu + p2p unavailable -> return-p2p", () => {
+  assert.equal(resolveTransportSwitch("sfu", { mode: "p2p", reason: "unavailable" }), "return-p2p");
 });
 
 test("sfu + p2p without reason (resume abandoned) -> return-p2p", () => {
@@ -27,7 +27,7 @@ test("sfu + p2p without reason (resume abandoned) -> return-p2p", () => {
 
 test("p2p + p2p -> noop", () => {
   assert.equal(resolveTransportSwitch("p2p", { mode: "p2p" }), "noop");
-  assert.equal(resolveTransportSwitch("p2p", { mode: "p2p", reason: "quota" }), "noop");
+  assert.equal(resolveTransportSwitch("p2p", { mode: "p2p", reason: "unavailable" }), "noop");
 });
 
 async function roomKey(): Promise<CryptoKey> {

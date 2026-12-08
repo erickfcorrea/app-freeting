@@ -221,7 +221,7 @@ export function MeetingRoomView({
   // Transporte da sala: P2P direto ou SFU com E2EE (avisos locais do motor)
   const [transportMode, setTransportMode] = useState<"p2p" | "sfu">("p2p");
   const [e2eeActive, setE2eeActive] = useState(false);
-  const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
+  const [transportBanner, setTransportBanner] = useState<string | null>(null);
   const [endNotice, setEndNotice] = useState<string | null>(null);
   const [desktopGridDensity, setDesktopGridDensity] =
     useState<DesktopGridDensity>(9);
@@ -878,7 +878,7 @@ export function MeetingRoomView({
         } else if (payload.type === "TRANSPORT_NOTICE") {
           const ui = describeNotice(payload.kind, payload.fatal);
           if (ui.dataSaver) setLowDataMode(true);
-          if (ui.banner) setQuotaBanner(ui.text);
+          if (ui.banner) setTransportBanner(ui.text);
           if (ui.endCall) {
             setEndNotice(ui.text);
             // Mesmo caminho de "sair": finaliza a gravação local normalmente.
@@ -1448,7 +1448,7 @@ export function MeetingRoomView({
     // O estado de transporte é da sala que acabou: não pode vazar para uma nova entrada.
     setTransportMode("p2p");
     setE2eeActive(false);
-    setQuotaBanner(null);
+    setTransportBanner(null);
     setIsCallEnded(true);
   };
 
@@ -1814,7 +1814,7 @@ export function MeetingRoomView({
               type="button"
               onClick={() => {
                 setEndNotice(null);
-                setQuotaBanner(null);
+                setTransportBanner(null);
                 setTransportMode("p2p");
                 setE2eeActive(false);
                 setIsCallEnded(false);
@@ -2096,13 +2096,13 @@ export function MeetingRoomView({
         </div>
       )}
 
-      {quotaBanner && !inPreJoinLobby && !isCallEnded && (
+      {transportBanner && !inPreJoinLobby && !isCallEnded && (
         <div
           role="status"
           aria-live="polite"
           className="shrink-0 px-3 py-1.5 bg-amber-950/85 border-b border-amber-400/30 text-amber-100 text-xs font-semibold flex items-center justify-center gap-2 text-center"
         >
-          <span>{quotaBanner}</span>
+          <span>{transportBanner}</span>
         </div>
       )}
 

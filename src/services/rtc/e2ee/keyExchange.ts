@@ -73,6 +73,24 @@ export async function wrapRoomKey(
   return { wrappedKey: toB64(wrapped), iv: toB64(iv) };
 }
 
+/**
+ * Raw room-key bytes (LiveKit derives its frame keys from them). Throws if the
+ * message was not wrapped for this identity by the given sender, room and keyId.
+ */
+export async function unwrapRoomKeyRaw(
+  msg: { wrappedKey: string; iv: string },
+  myPrivate: CryptoKey,
+  theirPublicB64: string,
+  aad: WrapAad,
+): Promise<ArrayBuffer> {
+  const wrappingKey = await deriveWrappingKey(myPrivate, theirPublicB64);
+  return crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromB64(msg.iv), additionalData: aadBytes(aad) },
+    wrappingKey,
+    fromB64(msg.wrappedKey),
+  );
+}
+
 /** Throws if the message was not wrapped for this identity by the given sender, room and keyId. */
 export async function unwrapRoomKey(
   msg: { wrappedKey: string; iv: string },
@@ -80,13 +98,7 @@ export async function unwrapRoomKey(
   theirPublicB64: string,
   aad: WrapAad,
 ): Promise<CryptoKey> {
-  const wrappingKey = await deriveWrappingKey(myPrivate, theirPublicB64);
-  const raw = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: fromB64(msg.iv), additionalData: aadBytes(aad) },
-    wrappingKey,
-    fromB64(msg.wrappedKey),
-  );
-  return importRoomKey(raw);
+  return importRoomKey(await unwrapRoomKeyRaw(msg, myPrivate, theirPublicB64, aad));
 }
 
 export function supportsE2ee(): boolean {
