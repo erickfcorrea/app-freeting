@@ -72,6 +72,7 @@ import { RemoteAudioTrackPlayer, RemoteVideoSurface } from "./RemoteMedia";
 import { ParticipantTileCard } from "./ParticipantTileCard";
 import { PreJoinLobby } from "./PreJoinLobby";
 import { useRoomRecording } from "@/hooks/useRoomRecording";
+import { useRoomShortcuts } from "@/hooks/useRoomShortcuts";
 import type { LiveUnlimitedMediaRecorder } from "@/services/recordingVault";
 import { MoreOptionsMenu } from "./MoreOptionsMenu";
 import { CameraControl } from "./CameraControl";
@@ -1668,55 +1669,21 @@ export function MeetingRoomView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteRecorderIds, showToast]);
 
-  useEffect(() => {
-    if (inPreJoinLobby) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.altKey && e.key.toLowerCase() === "m") {
-        e.preventDefault();
-        handleToggleMic();
-      } else if (e.altKey && e.key.toLowerCase() === "v") {
-        e.preventDefault();
-        handleToggleCamera();
-      } else if (e.altKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        handleToggleScreenShare();
-      } else if (e.altKey && e.key.toLowerCase() === "r") {
-        e.preventDefault();
-        if (!recordingSession) handleStartUnlimitedRecording();
-        else handleStopAndDownloadRecording();
-      } else if (e.altKey && e.key.toLowerCase() === "c") {
-        e.preventDefault();
-        handleToggleCaptions();
-      } else if (e.altKey && e.key.toLowerCase() === "h") {
-        e.preventDefault();
-        handleToggleHandRaise();
-      } else if (e.key === "?") {
-        e.preventDefault();
-        setShowShortcutsModal((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    inPreJoinLobby,
-    handleToggleMic,
-    handleToggleCamera,
-    handleToggleScreenShare,
-    handleStartUnlimitedRecording,
-    handleStopAndDownloadRecording,
-    handleToggleCaptions,
-    handleToggleHandRaise,
-    recordingSession,
-  ]);
+  const toggleRecordingShortcut = useCallback(() => {
+    if (!recordingSession) void handleStartUnlimitedRecording();
+    else void handleStopAndDownloadRecording();
+  }, [recordingSession, handleStartUnlimitedRecording, handleStopAndDownloadRecording]);
+  const toggleShortcutsHelp = useCallback(() => setShowShortcutsModal((v) => !v), []);
+
+  useRoomShortcuts(!inPreJoinLobby, {
+    toggleMic: handleToggleMic,
+    toggleCamera: handleToggleCamera,
+    toggleScreenShare: handleToggleScreenShare,
+    toggleRecording: toggleRecordingShortcut,
+    toggleCaptions: handleToggleCaptions,
+    toggleHandRaise: handleToggleHandRaise,
+    toggleShortcutsHelp,
+  });
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
