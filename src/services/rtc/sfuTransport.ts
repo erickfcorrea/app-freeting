@@ -70,7 +70,8 @@ export class SfuTransport {
   /** Creates the SFU session and publishes the local mic/camera. Throws SfuApiError (e.g. 502 sfu_unavailable). */
   async start(local: MediaStream): Promise<void> {
     await this.serial(async () => {
-      await api.createSession(this.auth);
+      // Every start is a fresh RTCPeerConnection: never reuse a session left by a failed start.
+      await api.createSession(this.auth, true);
       const add: [SfuTrackName, MediaStreamTrack][] = [];
       const audio = local.getAudioTracks()[0];
       const video = local.getVideoTracks()[0];
@@ -165,6 +166,9 @@ export class SfuTransport {
     if (this.batchTimer) clearTimeout(this.batchTimer);
     this.batchTimer = null;
     this.pending.clear();
+    this.subs.clear();
+    this.remoteMedia.clear();
+    this.book.clear();
     this.pc.close();
   }
 

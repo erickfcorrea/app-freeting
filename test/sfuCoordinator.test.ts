@@ -259,3 +259,89 @@ test("dispose in SFU mode tells the UI the room is back on p2p", async () => {
   c.dispose();
   assert.equal(log.states![log.states!.length - 1], "p2p:false");
 });
+
+/** Pieces that start fine and expose the KeyTap. */
+function okDeps(onTap: (t: import("../src/services/rtc/sfuCoordinator").KeyTap) => void): SfuDeps {
+  return {
+    supportsE2ee: () => true,
+    createKeySink: () => sink,
+    createPieces: (o) => {
+      onTap(o.keys as import("../src/services/rtc/sfuCoordinator").KeyTap);
+      return {
+        e2ee: { start: async () => {}, onSignal: async () => {}, onPeerLeft: async () => {}, stop: () => {} },
+        transport: {
+          start: async () => {},
+          stop: async () => {},
+          onRemoteTracks: async () => {},
+          onRemoteTracksRemoved: async () => {},
+          setLayers: async () => {},
+          replaceLocal: async () => {},
+        },
+      };
+    },
+  };
+}
+
+test("sealed chat after the return to P2P: opened with a held key, otherwise dropped (never shown sealed)", async () => {
+  const log = newLog();
+  const delivered: string[] = [];
+  let tap: import("../src/services/rtc/sfuCoordinator").KeyTap | null = null;
+  const host = { ...fakeHost(log, { peers: [], p2pLive: [] }), deliverChat: (m: { text: string }) => delivered.push(m.text) };
+  const c = new SfuCoordinator(host, okDeps((t) => (tap = t)));
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "sfu" });
+  await flush();
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  tap!.setSendKey(1, key);
+  tap!.setReceiveKey(1, key);
+  c.sendChat({ id: "m1", senderId: "peer_a", senderName: "A", text: "ola", timestamp: "" });
+  await settle();
+  const sealedText = (log.sent[0] as { message: { text: string } }).message.text;
+  assert.ok(sealedText.startsWith("e2ee1:"));
+
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "p2p" });
+  await settle();
+  const late = { id: "m1", senderId: "peer_b", senderName: "B", text: sealedText, timestamp: "" };
+  assert.equal(c.isSealedChat(late), true);
+  c.receiveSealedChat(late);
+  await settle();
+  assert.deepEqual(delivered, ["ola"]);
+
+  // A key we never had: dropped silently
+  c.receiveSealedChat({ ...late, id: "m2", text: "e2ee1:AAAAAAAAAAAAAAAAAAAAAAAAAAAA" });
+  await settle();
+  assert.deepEqual(delivered, ["ola"]);
+});
+
+test("sealed chat in a room that never used the SFU is dropped, not shown", async () => {
+  const log = newLog();
+  const delivered: string[] = [];
+  const host = { ...fakeHost(log, { peers: [], p2pLive: [] }), deliverChat: (m: { text: string }) => delivered.push(m.text) };
+  const c = new SfuCoordinator(host, failingDeps(log));
+  const msg = { id: "m3", senderId: "peer_b", senderName: "B", text: "e2ee1:AAAA", timestamp: "" };
+  assert.equal(c.isSealedChat(msg), true);
+  c.receiveSealedChat(msg);
+  await settle();
+  assert.deepEqual(delivered, []);
+});
+
+test("ROOM_ENDED (quota) while on SFU: room mode back to p2p and UI told", async () => {
+  const log = newLog();
+  log.states = [];
+  const c = new SfuCoordinator(fakeHost(log, { peers: [], p2pLive: [] }), okDeps(() => {}));
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "sfu" });
+  await flush();
+  c.handleHubMessage({ type: "ROOM_ENDED", reason: "quota" });
+  assert.equal(c.mode, "p2p");
+  assert.equal(log.states!.at(-1), "p2p:false");
+  assert.deepEqual(log.notices, [{ kind: "quota-ended" }]);
+});
+
+test("TRANSPORT_MODE p2p/quota in a P2P room: quota-p2p notice, no rebuild, no start", async () => {
+  const log = newLog();
+  const c = new SfuCoordinator(fakeHost(log, { peers: ["peer_b"], p2pLive: ["peer_b"] }), failingDeps(log));
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "p2p", reason: "quota" });
+  assert.deepEqual(log.notices, [{ kind: "quota-p2p" }]);
+  assert.equal(log.rebuilds, 0);
+  assert.equal(log.starts, 0);
+  assert.equal(c.mode, "p2p");
+});

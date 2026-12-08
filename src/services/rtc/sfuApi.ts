@@ -33,8 +33,9 @@ async function post<T>(path: string, auth: SfuAuth, body: Record<string, unknown
   return (await res.json()) as T;
 }
 
-export function createSession(auth: SfuAuth): Promise<{ sessionId: string }> {
-  return post("/api/sfu/session", auth, {});
+/** `reset`: the hub drops any session we had (a new RTCPeerConnection cannot reuse it). */
+export function createSession(auth: SfuAuth, reset = false): Promise<{ sessionId: string }> {
+  return post("/api/sfu/session", auth, reset ? { reset: true } : {});
 }
 
 export function publish(

@@ -178,6 +178,8 @@ export class SfuCoordinator {
   private transport: SfuPieces["transport"] | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private keys: KeyTap | null = null;
+  /** Receive keys of the last SFU stint: a sealed message can still arrive after the return to P2P. */
+  private retiredRecv = new Map<number, CryptoKey>();
   private dataSaver = false;
   private pinnedPeerId: string | null = null;
   private capped = false;
@@ -314,6 +316,11 @@ export class SfuCoordinator {
     const action = resolveTransportSwitch(this.roomMode, msg);
     if (action === "start-sfu") return this.startSfu();
     if (action === "return-p2p") this.returnToP2p(msg.reason === "quota");
+    else if (action === "noop" && msg.mode === "p2p" && msg.reason === "quota") {
+      // A P2P room that would have gone to the SFU but the quota is exhausted (hub sends it once).
+      this.dataSaver = true;
+      this.host.notice("quota-p2p");
+    }
     return true;
   }
 
@@ -481,6 +488,8 @@ export class SfuCoordinator {
     this.clearRetry();
     this.clearReturn();
     this.stopSfuPieces();
+    this.roomMode = "p2p";
+    this.emitState();
     this.host.notice("quota-ended");
   }
 
@@ -489,6 +498,7 @@ export class SfuCoordinator {
     const e2ee = this.e2ee;
     this.transport = null;
     this.e2ee = null;
+    if (this.keys && this.keys.recv.size > 0) this.retiredRecv = new Map(this.keys.recv);
     this.keys = null;
     this.sfuStreams.clear();
     this.publishers.clear();
@@ -602,9 +612,9 @@ export class SfuCoordinator {
     this.receiveSealed({ kind: "caption", message: captionAsMessage(entry) });
   }
 
-  /** While the room is on the SFU (or keys are up); in plain P2P a text that looks sealed is shown as is. */
+  /** Any text with the sealed prefix: opened with a held key or dropped, never shown as ciphertext. */
   isSealedChat(message: RoomChatMessage): boolean {
-    return (this.roomMode === "sfu" || this.keys !== null) && message.text.startsWith(SEALED_CHAT_PREFIX);
+    return message.text.startsWith(SEALED_CHAT_PREFIX);
   }
 
   /** Decrypts a sealed chat; held (never shown sealed) until a key for its keyId exists. */
@@ -622,15 +632,17 @@ export class SfuCoordinator {
 
   private async tryOpen(item: Sealable, at: number): Promise<void> {
     const { kind, message } = item;
-    const keys = this.keys;
-    const res = keys
-      ? await openChatText(message.id, message.text, keys.recv)
-      : ({ ok: false, reason: "missing-key" } as const);
+    // Back on P2P: only the keys still held can open it; otherwise it is dropped.
+    const recv = this.keys ? this.keys.recv : this.retiredRecv;
+    const res =
+      recv.size > 0
+        ? await openChatText(message.id, message.text, recv)
+        : ({ ok: false, reason: "missing-key" } as const);
     if (res.ok) {
       const opened = { ...message, text: res.text };
       if (kind === "caption") this.host.deliverCaption(messageAsCaption(opened));
       else this.host.deliverChat(opened);
-    } else if (res.reason === "missing-key" && this.inbox.length < MAX_PENDING_CHATS) {
+    } else if (res.reason === "missing-key" && this.roomMode === "sfu" && this.inbox.length < MAX_PENDING_CHATS) {
       this.inbox.push({ item, at });
     }
   }
@@ -661,6 +673,7 @@ export class SfuCoordinator {
     this.stopSfuPieces();
     this.outbox = [];
     this.inbox = [];
+    this.retiredRecv = new Map();
     this.roomMode = "p2p";
     this.emitState();
   }

@@ -39,3 +39,14 @@ describe("SubscriptionBook", () => {
     assert.equal(book.cameraRid("P"), "f");
   });
 });
+
+describe("SubscriptionBook.clear", () => {
+  it("esquece publicações e camadas (transporte parado)", () => {
+    const book = new SubscriptionBook();
+    book.setPublished("P", new Set(["audio", "camera"]));
+    book.setLayer("P", null);
+    book.clear();
+    assert.equal(book.publishes("P", "audio"), false);
+    assert.equal(book.cameraRid("P"), "h");
+  });
+});

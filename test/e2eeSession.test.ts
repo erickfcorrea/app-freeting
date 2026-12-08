@@ -188,6 +188,34 @@ describe("E2eeSession", () => {
     assert.ok(await canDecrypt(b, a));
   });
 
+  it("entrega pendente (sem pubkey do detentor) é descartada se o detentor mudou antes da pubkey chegar", async () => {
+    relay = new Relay(); // só para o afterEach
+    const run = async (changeHolder: boolean) => {
+      const outA: E2eeOutgoing[] = [];
+      const outB: E2eeOutgoing[] = [];
+      const sinkA = new FakeSink();
+      const sinkB = new FakeSink();
+      const A = new E2eeSession({ roomCode: "sala-1", selfId: "A", sink: sinkA, sendSwitchDelayMs: 10, rotateDebounceMs: 10 });
+      const B = new E2eeSession({ roomCode: "sala-1", selfId: "B", sink: sinkB, sendSwitchDelayMs: 10, rotateDebounceMs: 10 });
+      relay.sessions.push(A, B);
+      await A.start((sig) => outA.push(sig));
+      await B.start((sig) => outB.push(sig));
+      const pubOf = (out: E2eeOutgoing[]) => out.find((x) => x.type === "E2EE_PUBKEY") as Extract<E2eeOutgoing, { type: "E2EE_PUBKEY" }>;
+      await A.onSignal({ type: "E2EE_KEY_HOLDER", peerId: "A" });
+      await A.onSignal({ type: "E2EE_PUBKEY", fromId: "B", publicKey: pubOf(outB).publicKey });
+      await waitFor(() => outA.some((x) => x.type === "E2EE_KEY_DELIVERY"));
+      const d = outA.find((x) => x.type === "E2EE_KEY_DELIVERY") as Extract<E2eeOutgoing, { type: "E2EE_KEY_DELIVERY" }>;
+      await B.onSignal({ type: "E2EE_KEY_HOLDER", peerId: "A" });
+      await B.onSignal({ ...d, fromId: "A" }); // pendente: B ainda não tem a pubkey de A
+      if (changeHolder) await B.onSignal({ type: "E2EE_KEY_HOLDER", peerId: "C" });
+      await B.onSignal({ type: "E2EE_PUBKEY", fromId: "A", publicKey: pubOf(outA).publicKey });
+      await new Promise((r) => setTimeout(r, 50));
+      return sinkB.recv.size;
+    };
+    assert.equal(await run(false), 1);
+    assert.equal(await run(true), 0);
+  });
+
   it("start rejeita quando a configuração falha", async () => {
     relay = new Relay();
     const session = new E2eeSession({ roomCode: "sala-1", selfId: "X", sink: new FakeSink() });

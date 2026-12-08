@@ -23,6 +23,12 @@ export class SubscriptionBook {
     this.layers.delete(peerId);
   }
 
+  /** Forgets everything (transport stopped). */
+  clear(): void {
+    this.published.clear();
+    this.layers.clear();
+  }
+
   publishes(peerId: string, trackName: SfuTrackName): boolean {
     return this.published.get(peerId)?.has(trackName) ?? false;
   }

@@ -84,7 +84,8 @@ export class E2eeSession {
         if (this.pendingDelivery?.fromId === sig.fromId) {
           const d = this.pendingDelivery;
           this.pendingDelivery = null;
-          await this.acceptDelivery(d);
+          // The holder may have changed while the delivery waited for this pubkey.
+          if (d.fromId === this.holderId) await this.acceptDelivery(d);
         }
         await this.deliverMissing();
       } else if (sig.type === "E2EE_KEY_HOLDER") {
