@@ -23,6 +23,9 @@ const connectSources = [
   "wss://*.onrender.com",
   configuredApiOrigin,
   configuredWsOrigin,
+  // Salas grandes: o navegador conecta direto ao LiveKit Cloud (sinalização + regiões).
+  "https://*.livekit.cloud",
+  "wss://*.livekit.cloud",
   "https://vercel.live",
 ]
   .filter(Boolean)
