@@ -286,6 +286,8 @@ export function MeetingRoomView({
   const isCaptionsOnRef = useRef<boolean>(false);
   const speechRecognitionRef = useRef<{ stop: () => void } | null>(null);
   const webrtcEngineRef = useRef<FreetingWebRtcRoomEngine | null>(null);
+  /** Sempre o handleEndCall mais recente (o motor chama ao encerrar a sala por cota). */
+  const endCallRef = useRef<(() => Promise<void>) | null>(null);
   const recorderRef = useRef<LiveUnlimitedMediaRecorder | null>(null);
   const localPeerIdRef = useRef<string>(generateSecurePeerId("peer"));
 
@@ -858,6 +860,12 @@ export function MeetingRoomView({
           });
         } else if (payload.type === "REACTION") {
           spawnReaction(payload.emoji, payload.senderName);
+        } else if (
+          payload.type === "TRANSPORT_NOTICE" &&
+          payload.kind === "quota-ended"
+        ) {
+          // Mesmo caminho de "sair": finaliza a gravação local normalmente.
+          void endCallRef.current?.();
         } else if (payload.type === "CAPTION") {
           setCaptions((prev) => {
             if (prev.some((c) => c.id === payload.entry.id)) return prev;
@@ -1412,6 +1420,8 @@ export function MeetingRoomView({
     setIsCallEnded(true);
   };
 
+  endCallRef.current = handleEndCall;
+
   const requestLeave = () => {
     if (recordingSession) {
       setShowLeaveConfirm(true);
@@ -1579,6 +1589,14 @@ export function MeetingRoomView({
       visibleGridParticipants.map((p) => p.id)
     );
   }, [visibleGridParticipants]);
+
+  // Em SFU: fixar/destaque e economia de dados escolhem a camada de vídeo recebida
+  useEffect(() => {
+    webrtcEngineRef.current?.setLayerHints({
+      pinnedPeerId: pinnedParticipantId,
+      dataSaver: lowDataMode,
+    });
+  }, [pinnedParticipantId, lowDataMode, inPreJoinLobby, isCallEnded]);
 
   const handleSelectFileP2P = useCallback(
     async (file: File) => {
