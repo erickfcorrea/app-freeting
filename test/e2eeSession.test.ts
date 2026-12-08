@@ -7,8 +7,14 @@ class FakeSink implements KeySink {
   recv = new Map<number, CryptoKey>();
   sendKeyId: number | null = null;
   sendKey: CryptoKey | null = null;
-  setReceiveKey(keyId: number, key: CryptoKey): void { this.recv.set(keyId, key); }
-  setSendKey(keyId: number, key: CryptoKey): void { this.sendKeyId = keyId; this.sendKey = key; }
+  sendHistory: number[] = [];
+  /** Mirrors the worker: keeps the 3 most recent keys. */
+  setReceiveKey(keyId: number, key: CryptoKey): void {
+    this.recv.delete(keyId);
+    this.recv.set(keyId, key);
+    while (this.recv.size > 3) this.recv.delete(this.recv.keys().next().value as number);
+  }
+  setSendKey(keyId: number, key: CryptoKey): void { this.sendKeyId = keyId; this.sendKey = key; this.sendHistory.push(keyId); }
   attachSender(): void {}
   attachReceiver(): void {}
   close(): void {}
@@ -36,9 +42,9 @@ class Relay {
     }
   }
 
-  async join(id: string, delayMs = 20): Promise<FakeSink> {
+  async join(id: string, delayMs = 20, debounceMs = 50): Promise<FakeSink> {
     const sink = new FakeSink();
-    const session = new E2eeSession({ roomCode: "sala-1", selfId: id, sink, sendSwitchDelayMs: delayMs });
+    const session = new E2eeSession({ roomCode: "sala-1", selfId: id, sink, sendSwitchDelayMs: delayMs, rotateDebounceMs: debounceMs });
     this.sessions.push(session);
     this.peers.set(id, { session, sink });
     if (!this.holder) this.holder = id;
@@ -144,5 +150,54 @@ describe("E2eeSession", () => {
     await waitFor(() => d.sendKeyId !== null && b.sendKeyId === d.sendKeyId, 3000);
     assert.ok(await canDecrypt(b, d));
     assert.ok(await canDecrypt(d, b));
+  });
+
+  it("duas saídas em menos de 1000 ms geram uma só rotação", async () => {
+    relay = new Relay();
+    const a = await relay.join("A", 20, 1000);
+    const b = await relay.join("B", 20, 1000);
+    const c = await relay.join("C", 20, 1000);
+    const d = await relay.join("D", 20, 1000);
+    await waitFor(() => [a, b, c, d].every((s) => s.sendKeyId === 0));
+    relay.leave("C");
+    await new Promise((r) => setTimeout(r, 300));
+    relay.leave("D");
+    await waitFor(() => a.sendKeyId === 1 && b.sendKeyId === 1);
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(maxKey(b), 1);
+    assert.deepEqual(a.sendHistory, [0, 1]);
+  });
+
+  it("rotações seguidas: com 3 chaves vivas quadros antigos decifram e o envio vai direto à mais nova no 1º prazo", async () => {
+    relay = new Relay();
+    const a = await relay.join("A", 1500, 50);
+    const b = await relay.join("B", 1500, 50);
+    await relay.join("C", 1500, 50);
+    await relay.join("D", 1500, 50);
+    await waitFor(() => a.sendKeyId === 0 && b.sendKeyId === 0);
+    const t0 = Date.now();
+    relay.leave("C");
+    await waitFor(() => b.recv.has(1));
+    relay.leave("D");
+    await waitFor(() => b.recv.has(2));
+    assert.equal(a.sendKeyId, 0);
+    assert.ok(await canDecrypt(a, b), "sender still on key 0 decrypts at B");
+    await waitFor(() => b.sendKeyId === 2, 2500);
+    assert.ok(Date.now() - t0 < 2200, "switched at the first deadline");
+    assert.deepEqual(b.sendHistory, [0, 2]);
+    assert.ok(await canDecrypt(b, a));
+  });
+
+  it("start rejeita quando a configuração falha", async () => {
+    relay = new Relay();
+    const session = new E2eeSession({ roomCode: "sala-1", selfId: "X", sink: new FakeSink() });
+    relay.sessions.push(session);
+    const orig = crypto.subtle.generateKey;
+    crypto.subtle.generateKey = (() => Promise.reject(new Error("no ecdh"))) as typeof orig;
+    try {
+      await assert.rejects(session.start(() => {}), /no ecdh/);
+    } finally {
+      crypto.subtle.generateKey = orig;
+    }
   });
 });

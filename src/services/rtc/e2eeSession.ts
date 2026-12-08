@@ -4,7 +4,7 @@
  * rotates the key (keyId + 1) whenever someone leaves; a new holder always rotates,
  * since non-holders only hold non-extractable keys.
  *
- * Rotation timing: receivers install a new key at once (the worker keeps two);
+ * Rotation timing: receivers install a new key at once (the worker keeps three);
  * the local sender switches to it only after `sendSwitchDelayMs` (1500 ms).
  */
 import type { MediaKind } from "./e2ee/frameCrypto";
@@ -36,6 +36,10 @@ export class E2eeSession {
   private readonly selfId: string;
   private readonly sink: KeySink;
   private readonly sendSwitchDelayMs: number;
+  private readonly rotateDebounceMs: number;
+  private rotateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Newest key waiting for the pending send switch (the deadline is not reset by newer keys). */
+  private nextSend: { keyId: number; key: CryptoKey } | null = null;
   private send: ((sig: E2eeOutgoing) => void) | null = null;
   private identity: Awaited<ReturnType<typeof generateIdentity>> | null = null;
   private readonly pubkeys = new Map<string, string>();
@@ -50,24 +54,25 @@ export class E2eeSession {
   private ops: Promise<void> = Promise.resolve();
   private stopped = false;
 
-  constructor(o: { roomCode: string; selfId: string; sink: KeySink; sendSwitchDelayMs?: number }) {
+  constructor(o: { roomCode: string; selfId: string; sink: KeySink; sendSwitchDelayMs?: number; rotateDebounceMs?: number }) {
     this.roomCode = o.roomCode;
     this.selfId = o.selfId;
     this.sink = o.sink;
     this.sendSwitchDelayMs = o.sendSwitchDelayMs ?? 1500;
+    this.rotateDebounceMs = o.rotateDebounceMs ?? 1000;
   }
 
   get keyHolderId(): string | null {
     return this.holderId;
   }
 
-  /** Creates this peer's identity and publishes E2EE_PUBKEY. */
+  /** Creates this peer's identity and publishes E2EE_PUBKEY. Rejects if setup fails (caller falls back to P2P). */
   async start(send: (sig: E2eeOutgoing) => void): Promise<void> {
     this.send = send;
     await this.enqueue(async () => {
       this.identity = await generateIdentity();
       send({ type: "E2EE_PUBKEY", publicKey: this.identity.publicKeyB64 });
-    });
+    }, true);
   }
 
   onSignal(sig: E2eeSignal): Promise<void> {
@@ -113,22 +118,35 @@ export class E2eeSession {
     return this.enqueue(async () => {
       const known = this.pubkeys.delete(peerId);
       this.delivered.delete(peerId);
-      if (this.holderId === this.selfId && this.own && known) await this.rotate();
+      if (this.holderId === this.selfId && this.own && known) this.scheduleRotate();
     });
+  }
+
+  /** Coalesces leaves within `rotateDebounceMs` into one rotation. */
+  private scheduleRotate(): void {
+    if (this.rotateTimer) return;
+    this.rotateTimer = setTimeout(() => {
+      this.rotateTimer = null;
+      void this.enqueue(async () => {
+        if (this.holderId === this.selfId && this.own) await this.rotate();
+      });
+    }, this.rotateDebounceMs);
   }
 
   stop(): void {
     this.stopped = true;
     if (this.sendTimer) clearTimeout(this.sendTimer);
+    if (this.rotateTimer) clearTimeout(this.rotateTimer);
     this.sendTimer = null;
+    this.rotateTimer = null;
     this.own = null;
     this.sink.close();
   }
 
-  private enqueue(fn: () => Promise<void>): Promise<void> {
+  private enqueue(fn: () => Promise<void>, rethrow = false): Promise<void> {
     const next = this.ops.then(() => (this.stopped ? undefined : fn()));
     this.ops = next.catch(() => {});
-    return this.ops;
+    return rethrow ? next : this.ops;
   }
 
   private async takeHolder(peers: string[] | null): Promise<void> {
@@ -141,6 +159,8 @@ export class E2eeSession {
   }
 
   private async rotate(): Promise<void> {
+    if (this.rotateTimer) clearTimeout(this.rotateTimer); // this rotation covers pending leaves
+    this.rotateTimer = null;
     const keyId = this.latestKeyId === null || this.latestKeyId >= MAX_KEY_ID ? 0 : this.latestKeyId + 1;
     const { key, raw } = await generateRoomKey();
     this.own = { keyId, raw };
@@ -187,17 +207,19 @@ export class E2eeSession {
   private install(keyId: number, key: CryptoKey): void {
     this.latestKeyId = keyId;
     this.sink.setReceiveKey(keyId, key);
-    if (this.sendTimer) clearTimeout(this.sendTimer);
-    this.sendTimer = null;
     if (!this.hasSendKey) {
       // First key: nobody can decrypt us yet anyway, so start sending at once.
       this.hasSendKey = true;
       this.sink.setSendKey(keyId, key);
       return;
     }
+    this.nextSend = { keyId, key };
+    if (this.sendTimer) return; // keep the original deadline; it will switch to the newest key
     this.sendTimer = setTimeout(() => {
       this.sendTimer = null;
-      if (!this.stopped) this.sink.setSendKey(keyId, key);
+      const next = this.nextSend;
+      this.nextSend = null;
+      if (next && !this.stopped) this.sink.setSendKey(next.keyId, next.key);
     }, this.sendSwitchDelayMs);
   }
 }

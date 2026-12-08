@@ -10,6 +10,7 @@ import { needsLegacyEncodedStreams } from "./e2eeSession";
 import type { Rid } from "./layerPolicy";
 import * as api from "./sfuApi";
 import type { SfuAuth, SfuTrackName, SubscribeRemote } from "./sfuApi";
+import { SubscriptionBook } from "./subscriptionBook";
 
 export type SfuTracksMsg = { peerId: string; sessionId: string; tracks: { trackName: string }[] };
 
@@ -48,10 +49,8 @@ export class SfuTransport {
   private readonly pub = new Map<SfuTrackName, RTCRtpTransceiver>();
   /** Subscriptions by mid. */
   private readonly subs = new Map<string, Sub>();
-  /** What each remote currently publishes (from SFU_TRACKS). */
-  private readonly remoteTracks = new Map<string, Set<SfuTrackName>>();
-  /** Desired camera layer per remote; `null` = off-page, don't subscribe. Missing = "h". */
-  private readonly layers = new Map<string, Rid | null>();
+  /** Live remotes, what they publish and the desired camera layer. */
+  private readonly book = new SubscriptionBook();
   private readonly pending = new Map<string, SubscribeRemote>();
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly remoteMedia = new Map<string, Map<string, MediaStreamTrack>>(); // peerId -> mid -> track
@@ -125,7 +124,7 @@ export class SfuTransport {
   async onRemoteTracks(msg: SfuTracksMsg): Promise<void> {
     if (msg.peerId === this.o.peerId) return;
     const names = new Set(msg.tracks.map((t) => t.trackName).filter((n): n is SfuTrackName => TRACK_NAMES.includes(n as SfuTrackName)));
-    this.remoteTracks.set(msg.peerId, names);
+    this.book.setPublished(msg.peerId, names);
     const gone = [...this.subs.values()].filter((s) => s.peerId === msg.peerId && !names.has(s.trackName));
     await this.dropSubs(gone);
     for (const name of names) this.want(msg.peerId, name);
@@ -133,8 +132,7 @@ export class SfuTransport {
 
   /** Handle hub SFU_TRACKS_REMOVED: close our subscriptions to that peer and report it gone. */
   async onRemoteTracksRemoved(msg: { peerId: string }): Promise<void> {
-    this.remoteTracks.delete(msg.peerId);
-    this.layers.delete(msg.peerId);
+    this.book.removePeer(msg.peerId);
     for (const [k, r] of this.pending) if (r.peerId === msg.peerId) this.pending.delete(k);
     await this.dropSubs([...this.subs.values()].filter((s) => s.peerId === msg.peerId), false);
     this.remoteMedia.delete(msg.peerId);
@@ -145,7 +143,7 @@ export class SfuTransport {
   async setLayers(byPeer: Record<string, Rid | null>): Promise<void> {
     const changes: Promise<unknown>[] = [];
     for (const [peerId, rid] of Object.entries(byPeer)) {
-      this.layers.set(peerId, rid);
+      this.book.setLayer(peerId, rid);
       const cam = [...this.subs.values()].find((s) => s.peerId === peerId && s.trackName === "camera");
       if (rid === null) {
         this.pending.delete(`${peerId}/camera`);
@@ -155,7 +153,7 @@ export class SfuTransport {
           cam.rid = rid;
           changes.push(this.serial(() => api.setLayer(this.auth, cam.mid, rid)).catch(() => {}));
         }
-      } else if (this.remoteTracks.get(peerId)?.has("camera")) {
+      } else if (this.book.publishes(peerId, "camera")) {
         this.want(peerId, "camera");
       }
     }
@@ -206,8 +204,8 @@ export class SfuTransport {
     if (has) return;
     const remote: SubscribeRemote = { peerId, trackName };
     if (trackName === "camera") {
-      const rid = this.layers.has(peerId) ? this.layers.get(peerId) : "h";
-      if (rid === null || rid === undefined) return;
+      const rid = this.book.cameraRid(peerId);
+      if (rid === null) return;
       remote.rid = rid;
     }
     this.pending.set(`${peerId}/${trackName}`, remote);
@@ -230,9 +228,13 @@ export class SfuTransport {
     }
     if (!remotes.length) return;
     const res = await api.subscribe(this.auth, remotes);
-    res.tracks.forEach((t, i) => {
-      this.subs.set(t.mid, { peerId: t.peerId, trackName: t.trackName, mid: t.mid, rid: remotes[i]?.rid });
-    });
+    // The peer may have left, unpublished, or gone off-page while this was in flight.
+    const { keep, close } = this.book.reconcile(res.tracks);
+    for (const t of keep) {
+      const rid = remotes.find((r) => r.peerId === t.peerId && r.trackName === t.trackName)?.rid;
+      this.subs.set(t.mid, { peerId: t.peerId, trackName: t.trackName, mid: t.mid, rid });
+    }
+    if (close.length) await api.closeTracks(this.auth, close).catch(() => {});
     if (!res.offer) return;
     await this.pc.setRemoteDescription(res.offer);
     const answer = await this.pc.createAnswer();
@@ -243,7 +245,7 @@ export class SfuTransport {
   private handleTrack(ev: RTCTrackEvent): void {
     const mid = ev.transceiver.mid;
     const sub = mid ? this.subs.get(mid) : undefined;
-    if (!sub || !mid) return;
+    if (!sub || !mid || !this.book.isWanted(sub.peerId, sub.trackName)) return;
     this.o.e2ee.attachReceiver(ev.receiver, kindOf(sub.trackName));
     let media = this.remoteMedia.get(sub.peerId);
     if (!media) {
@@ -274,8 +276,10 @@ export class SfuTransport {
 }
 
 function preferVp8(tr: RTCRtpTransceiver): void {
-  if (typeof tr.setCodecPreferences !== "function" || typeof RTCRtpSender.getCapabilities !== "function") return;
-  const codecs = RTCRtpSender.getCapabilities("video")?.codecs ?? [];
+  // setCodecPreferences is validated against receiver capabilities. VP8 matters:
+  // frameCrypto's clear-header sizes assume VP8 payloads.
+  if (typeof tr.setCodecPreferences !== "function" || typeof RTCRtpReceiver.getCapabilities !== "function") return;
+  const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
   const vp8 = codecs.filter((c) => c.mimeType.toLowerCase() === "video/vp8");
   if (!vp8.length) return;
   const rest = codecs.filter((c) => /\/(rtx|red|ulpfec)$/i.test(c.mimeType));

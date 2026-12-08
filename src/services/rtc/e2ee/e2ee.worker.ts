@@ -13,7 +13,7 @@ type WorkerMessage =
   | { op: "dropKey"; keyId: number }
   | { op: "stream"; side: Side; kind: MediaKind; readable: ReadableStream<EncodedFrame>; writable: WritableStream<EncodedFrame> };
 
-const MAX_KEYS = 2;
+const MAX_KEYS = 3; // current + up to two newer keys during back-to-back rotations
 const keys = new Map<number, CryptoKey>(); // insertion order = age
 let currentKeyId: number | null = null;
 
