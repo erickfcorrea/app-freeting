@@ -1,3 +1,4 @@
+import { isViewTier, localViewTiers, videoBudget, type LocalViewInput, type ViewTier } from "./rtc/p2pQuality";
 import {
   getApiEndpoint,
   getRoomHostToken,
@@ -57,6 +58,17 @@ export class FreetingWebRtcRoomEngine {
   private ipRelayPrivacyMode = false;
   private activeIceServers: RTCIceServer[] = buildFallbackIceServers();
   private visiblePeerIds: Set<string> | null = null;
+  /** Como cada colega exibe o MEU vídeo (informado por ele no DataChannel). */
+  private remoteViewTiers = new Map<string, ViewTier>();
+  /** O que eu informei por último a cada colega. */
+  private sentViewTiers = new Map<string, ViewTier>();
+  private localView: Omit<LocalViewInput, "remoteIds"> = {
+    visibleIds: null,
+    pinnedId: null,
+    screenSharerId: null,
+    thumbnailsHidden: false,
+    dataSaver: false,
+  };
   private signalRateLimiter = new SlidingWindowRateLimiter(120, 2000);
 
   private signalingSocket: WebSocket | null = null;
@@ -156,6 +168,8 @@ export class FreetingWebRtcRoomEngine {
   }
 
   private closePeer(peerId: string): void {
+    this.remoteViewTiers.delete(peerId);
+    this.sentViewTiers.delete(peerId);
     const dc = this.dataChannels.get(peerId);
     if (dc) {
       try {
@@ -681,6 +695,11 @@ export class FreetingWebRtcRoomEngine {
       });
       dc.bufferedAmountLowThreshold = 65_536;
 
+      dc.onopen = () => {
+        this.sentViewTiers.delete(remotePeerId);
+        this.publishViewTiers();
+      };
+
       dc.onmessage = (ev) => {
         if (this.isDisconnecting || typeof ev.data !== "string") return;
         this.handleDataChannelPacket(remotePeerId, ev.data);
@@ -717,6 +736,14 @@ export class FreetingWebRtcRoomEngine {
     try {
       const parsed: unknown = JSON.parse(rawJson);
       if (!isPrototypeSafeObject(parsed) || typeof parsed.kind !== "string") {
+        return;
+      }
+
+      if (parsed.kind === "VIEW_TIER") {
+        if (!isViewTier(parsed.tier)) return;
+        if (this.remoteViewTiers.get(fromPeerId) === parsed.tier) return;
+        this.remoteViewTiers.set(fromPeerId, parsed.tier);
+        this.applyAdaptivePeerQoS(this.peerConnections.get(fromPeerId), fromPeerId);
         return;
       }
 
@@ -1327,8 +1354,42 @@ export class FreetingWebRtcRoomEngine {
    */
   public setVisiblePeerIds(peerIds: string[] | null): void {
     this.visiblePeerIds = peerIds ? new Set(peerIds) : null;
+    this.localView = { ...this.localView, visibleIds: this.visiblePeerIds };
+    this.publishViewTiers();
     this.refreshAllPeersQoS();
     this.sfu.refreshLayers();
+  }
+
+  /**
+   * Como a tela local está organizada (fixado, apresentação, miniaturas ocultas,
+   * economia de dados). Cada colega recebe o nível em que é exibido aqui, para
+   * mandar o vídeo na qualidade que de fato aparece.
+   */
+  public setLocalView(view: {
+    pinnedId: string | null;
+    screenSharerId: string | null;
+    thumbnailsHidden: boolean;
+    dataSaver: boolean;
+  }): void {
+    this.localView = { ...this.localView, ...view };
+    this.publishViewTiers();
+  }
+
+  private publishViewTiers(): void {
+    if (this.isDisconnecting) return;
+    const remoteIds = Array.from(this.knownRoster.keys()).filter((id) => id !== this.localId);
+    const tiers = localViewTiers({ ...this.localView, remoteIds });
+    for (const [peerId, tier] of tiers) {
+      if (this.sentViewTiers.get(peerId) === tier) continue;
+      const dc = this.dataChannels.get(peerId);
+      if (!dc || dc.readyState !== "open" || this.dataOnlyPeers.has(peerId)) continue;
+      try {
+        dc.send(JSON.stringify({ kind: "VIEW_TIER", tier }));
+        this.sentViewTiers.set(peerId, tier);
+      } catch {
+        // canal fechando: o onopen da próxima conexão reenvia
+      }
+    }
   }
 
   private applyAdaptivePeerQoS(
@@ -1347,38 +1408,13 @@ export class FreetingWebRtcRoomEngine {
     const isSharingScreen = Boolean(
       this.localParticipantMeta?.isScreenSharing
     );
-    const isOffPagePeer = Boolean(
-      totalPeers >= 5 &&
-        remotePeerId &&
-        this.visiblePeerIds &&
-        !this.visiblePeerIds.has(remotePeerId)
-    );
-
-    let maxVideoBitrate = 1_500_000;
-    let maxVideoFramerate = 30;
-    let scaleDown = 1;
-
-    if (isSharingScreen) {
-      maxVideoBitrate = totalPeers >= 8 ? 1_200_000 : 2_000_000;
-      maxVideoFramerate = 18;
-      scaleDown = 1;
-    } else if (isOffPagePeer) {
-      maxVideoBitrate = 120_000;
-      maxVideoFramerate = 12;
-      scaleDown = 3;
-    } else if (totalPeers >= 10) {
-      maxVideoBitrate = 190_000;
-      maxVideoFramerate = 15;
-      scaleDown = 2.5;
-    } else if (totalPeers >= 6) {
-      maxVideoBitrate = 340_000;
-      maxVideoFramerate = 20;
-      scaleDown = 2;
-    } else if (totalPeers >= 3) {
-      maxVideoBitrate = 720_000;
-      maxVideoFramerate = 24;
-      scaleDown = 1.25;
-    }
+    // Quem recebe diz como me exibe; sem aviso (versão antiga), vale só o tamanho da sala.
+    const tier = remotePeerId ? this.remoteViewTiers.get(remotePeerId) ?? null : null;
+    const vb = videoBudget({ totalPeers, tier, sharingScreen: isSharingScreen });
+    const maxVideoBitrate = vb.maxBitrate;
+    const maxVideoFramerate = vb.maxFramerate;
+    const scaleDown = vb.scaleResolutionDownBy;
+    const isOffPagePeer = !vb.active;
 
     pc.getSenders().forEach((sender) => {
       const kind = sender.track?.kind;
@@ -1423,6 +1459,7 @@ export class FreetingWebRtcRoomEngine {
 
           if (params.encodings.length >= 3) {
             // Camadas Simulcast [low, mid, high]
+            params.encodings[0].active = vb.active;
             params.encodings[0].maxBitrate = 150_000;
             params.encodings[0].maxFramerate = 15;
             params.encodings[1].maxBitrate = Math.min(520_000, maxVideoBitrate);
@@ -1432,9 +1469,12 @@ export class FreetingWebRtcRoomEngine {
             params.encodings[2].maxFramerate = maxVideoFramerate;
             params.encodings[2].active = !isOffPagePeer && totalPeers < 9;
           } else {
-            params.encodings[0].maxBitrate = maxVideoBitrate;
-            params.encodings[0].maxFramerate = maxVideoFramerate;
-            params.encodings[0].scaleResolutionDownBy = scaleDown;
+            params.encodings[0].active = vb.active;
+            if (vb.active) {
+              params.encodings[0].maxBitrate = maxVideoBitrate;
+              params.encodings[0].maxFramerate = maxVideoFramerate;
+              params.encodings[0].scaleResolutionDownBy = scaleDown;
+            }
           }
         }
         if (kind === "video" && this.sfu.quotaCapped) {
