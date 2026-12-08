@@ -26,6 +26,8 @@ import {
 
 /** How long a handover keeps the old path when the new one has not delivered media. */
 export const MAKE_BEFORE_BREAK_MS = 8000;
+/** Delay before the single retry of a failed SFU start while the room is on the SFU. */
+export const SFU_RETRY_MS = 3000;
 const MAX_PENDING_CHATS = 50;
 const PENDING_CHAT_TTL_MS = 30_000;
 
@@ -37,7 +39,8 @@ export interface SfuHost {
   outboundStream(): MediaStream;
   /** Sends a signal to the hub only (never to the local BroadcastChannel). */
   sendToHub(signal: E2eeOutgoing | { type: "CHAT_MESSAGE"; message: RoomChatMessage }): void;
-  notice(kind: TransportNoticeKind): void;
+  /** `fatal`: the call cannot go on and the UI leaves through its normal path. */
+  notice(kind: TransportNoticeKind, fatal?: boolean): void;
   remoteStream(peerId: string, stream: MediaStream): void;
   remotePeers(): { id: string; isScreenSharing: boolean }[];
   visiblePeerIds(): Set<string> | null;
@@ -47,12 +50,53 @@ export interface SfuHost {
   /** Closes P2P media connections and connects to everyone again (lower id offers). */
   rebuildP2p(): void;
   deliverChat(message: RoomChatMessage): void;
-  /** Leaves the room without joining (used when E2EE is unsupported). */
+  /** Leaves the room (E2EE unsupported, or the SFU cannot be used while the room is on it). */
   leave(): void;
 }
 
+/** The SFU pair; injectable so tests can run without WebRTC or workers. */
+export type SfuPieces = {
+  e2ee: Pick<E2eeSession, "start" | "onSignal" | "onPeerLeft" | "stop">;
+  transport: Pick<
+    SfuTransport,
+    "start" | "stop" | "onRemoteTracks" | "onRemoteTracksRemoved" | "setLayers" | "replaceLocal"
+  >;
+};
+
+export type SfuDeps = {
+  supportsE2ee: () => boolean;
+  createPieces: (o: {
+    roomCode: string;
+    localId: string;
+    peerKey: string;
+    iceServers: RTCIceServer[];
+    keys: KeySink;
+    onRemoteStream: (peerId: string, stream: MediaStream) => void;
+    onRemoteGone: (peerId: string) => void;
+  }) => SfuPieces;
+  createKeySink: () => KeySink;
+};
+
+const browserDeps: SfuDeps = {
+  supportsE2ee,
+  createKeySink: createWorkerKeySink,
+  createPieces: (o) => {
+    const e2ee = new E2eeSession({ roomCode: o.roomCode, selfId: o.localId, sink: o.keys });
+    const transport = new SfuTransport({
+      roomCode: o.roomCode,
+      peerId: o.localId,
+      peerKey: o.peerKey,
+      iceServers: o.iceServers,
+      e2ee,
+      onRemoteStream: o.onRemoteStream,
+      onRemoteGone: o.onRemoteGone,
+    });
+    return { e2ee, transport };
+  },
+};
+
 /** Forwards keys to the worker sink and keeps the room key on the main thread for chat. */
-class KeyTap implements KeySink {
+export class KeyTap implements KeySink {
   readonly recv = new Map<number, CryptoKey>();
   send: { keyId: number; key: CryptoKey } | null = null;
 
@@ -98,11 +142,14 @@ function str(v: unknown, max = 64): string | null {
 
 export class SfuCoordinator {
   private readonly host: SfuHost;
-  private currentMode: TransportMode = "p2p";
+  private readonly deps: SfuDeps;
+  /** The ROOM's mode as the hub last said (JOIN_ACK / TRANSPORT_MODE). */
+  private roomMode: TransportMode = "p2p";
   /** Bumped on every switch so a slow start cannot act after a newer decision. */
   private generation = 0;
-  private e2ee: E2eeSession | null = null;
-  private transport: SfuTransport | null = null;
+  private e2ee: SfuPieces["e2ee"] | null = null;
+  private transport: SfuPieces["transport"] | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private keys: KeyTap | null = null;
   private dataSaver = false;
   private pinnedPeerId: string | null = null;
@@ -122,12 +169,14 @@ export class SfuCoordinator {
   private inbox: { message: RoomChatMessage; at: number }[] = [];
   private chatChain: Promise<void> = Promise.resolve();
 
-  constructor(host: SfuHost) {
+  constructor(host: SfuHost, deps: SfuDeps = browserDeps) {
     this.host = host;
+    this.deps = deps;
   }
 
+  /** The room's mode: drives P2P creation, chat sealing and file transfer in the engine. */
   get mode(): TransportMode {
-    return this.currentMode;
+    return this.roomMode;
   }
 
   /** Video cap after a quota return (maxBitrate 150 kbps, scale 4). */
@@ -136,7 +185,7 @@ export class SfuCoordinator {
   }
 
   hasSfuStream(peerId: string): boolean {
-    return this.currentMode === "sfu" && this.sfuStreams.has(peerId);
+    return this.roomMode === "sfu" && this.sfuStreams.has(peerId);
   }
 
   // ------------------------------------------------------------ hub messages
@@ -160,7 +209,7 @@ export class SfuCoordinator {
           .map((trackName) => ({ trackName }));
         if (tracks.length > 0) this.publishers.add(peerId);
         else this.publishers.delete(peerId);
-        if (this.transport && this.currentMode === "sfu") {
+        if (this.transport && this.roomMode === "sfu") {
           void this.transport.onRemoteTracks({ peerId, sessionId, tracks }).catch(() => {});
           this.refreshLayers();
         }
@@ -211,87 +260,116 @@ export class SfuCoordinator {
    * Returns false when the engine must not join (E2EE unsupported).
    */
   onJoinAck(roomMode: TransportMode): boolean {
-    if (this.currentMode === "sfu") {
+    if (this.roomMode === "sfu") {
       this.generation++;
       this.clearBreak();
+      this.clearRetry();
       this.stopSfuPieces();
-      this.currentMode = "p2p";
+      this.roomMode = "p2p";
     }
     if (roomMode === "sfu") return this.onTransportMode({ mode: "sfu" });
     return true;
   }
 
   private onTransportMode(msg: { mode: TransportMode; reason?: "quota" }): boolean {
-    const action = resolveTransportSwitch(this.currentMode, msg);
+    const action = resolveTransportSwitch(this.roomMode, msg);
     if (action === "start-sfu") return this.startSfu();
     if (action === "return-p2p") this.returnToP2p(msg.reason === "quota");
     return true;
   }
 
   private e2eeSignal(sig: E2eeSignal): void {
-    if (this.e2ee && this.currentMode === "sfu") void this.e2ee.onSignal(sig).catch(() => {});
+    if (this.e2ee && this.roomMode === "sfu") void this.e2ee.onSignal(sig).catch(() => {});
   }
 
   // ------------------------------------------------------------ P2P → SFU
 
   private startSfu(): boolean {
-    if (!supportsE2ee()) {
+    if (!this.deps.supportsE2ee()) {
       this.host.notice("e2ee-unsupported");
       this.host.leave();
       return false;
     }
-    const gen = ++this.generation;
     this.clearReturn();
     this.stopSfuPieces(); // a return to P2P may still hold the old pair
-    this.currentMode = "sfu";
+    this.roomMode = "sfu";
     this.capped = false;
+    this.attemptStart(++this.generation, 1);
+    return true;
+  }
 
-    let e2ee: E2eeSession;
-    let transport: SfuTransport;
+  private attemptStart(gen: number, attempt: number): void {
+    let pieces: SfuPieces;
     try {
-      const keys = new KeyTap(createWorkerKeySink(), (side) => this.onKey(side));
-      e2ee = new E2eeSession({ roomCode: this.host.roomCode, selfId: this.host.localId, sink: keys });
-      transport = new SfuTransport({
+      const keys = new KeyTap(this.deps.createKeySink(), (side) => this.onKey(side));
+      pieces = this.deps.createPieces({
         roomCode: this.host.roomCode,
-        peerId: this.host.localId,
+        localId: this.host.localId,
         peerKey: this.host.peerKey(),
         iceServers: this.host.iceServers(),
-        e2ee,
+        keys,
         onRemoteStream: (peerId, stream) => this.onSfuStream(peerId, stream),
         onRemoteGone: (peerId) => this.sfuStreams.delete(peerId),
       });
       this.keys = keys;
-      this.e2ee = e2ee;
-      this.transport = transport;
+      this.e2ee = pieces.e2ee;
+      this.transport = pieces.transport;
     } catch {
-      this.failSfu(gen);
-      return true;
+      this.onStartFailed(gen, attempt);
+      return;
     }
 
     // Both start synchronously so hub messages that follow (key holder, tracks) queue behind them.
-    Promise.all([e2ee.start((sig) => this.host.sendToHub(sig)), transport.start(this.host.outboundStream())])
+    Promise.all([
+      pieces.e2ee.start((sig) => this.host.sendToHub(sig)),
+      pieces.transport.start(this.host.outboundStream()),
+    ])
       .then(() => {
         if (gen !== this.generation) return;
         for (const peerId of this.host.p2pMediaPeers()) this.breakPending.add(peerId);
         this.breakTimer = setTimeout(() => this.forceBreak(), MAKE_BEFORE_BREAK_MS);
         this.refreshLayers();
       })
-      .catch(() => this.failSfu(gen));
-    return true;
+      .catch(() => this.onStartFailed(gen, attempt));
   }
 
-  /** SFU could not start: stay on P2P (connections were never touched). */
-  private failSfu(gen: number): void {
+  /**
+   * Room on the SFU: retry once after 3 s, then leave the call (fatal notice).
+   * Room back on P2P: make sure everyone has P2P media.
+   */
+  private onStartFailed(gen: number, attempt: number): void {
+    if (this.roomMode === "p2p") {
+      if (gen === this.generation) this.stopSfuPieces();
+      this.rebuildIfMissingMedia();
+      return;
+    }
     if (gen !== this.generation) return;
-    this.generation++;
     this.stopSfuPieces();
-    this.currentMode = "p2p";
-    this.flushOutboxInClear();
-    this.host.notice("sfu-unavailable");
+    if (attempt === 1) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        if (gen === this.generation && this.roomMode === "sfu") this.attemptStart(gen, 2);
+      }, SFU_RETRY_MS);
+      return;
+    }
+    this.generation++;
+    this.outbox = [];
+    this.host.notice("sfu-unavailable", true);
+    this.host.leave();
+  }
+
+  private rebuildIfMissingMedia(): void {
+    const live = new Set(this.host.p2pMediaPeers());
+    if (this.host.remotePeers().some((p) => !live.has(p.id))) this.host.rebuildP2p();
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   private onSfuStream(peerId: string, stream: MediaStream): void {
-    if (this.currentMode !== "sfu") return; // returning to P2P: P2P media wins
+    if (this.roomMode !== "sfu") return; // returning to P2P: P2P media wins
     this.sfuStreams.set(peerId, stream);
     this.host.remoteStream(peerId, stream);
     if (this.breakPending.has(peerId) && stream.getVideoTracks().length > 0) {
@@ -300,18 +378,11 @@ export class SfuCoordinator {
     }
   }
 
-  /**
-   * After 8 s, close the P2P link of every peer that is on the SFU even if its
-   * media is still on the way. A peer that never published (its SFU start failed)
-   * keeps its P2P link, so a failed peer is not cut off.
-   */
+  /** After 8 s, close every remaining P2P link (a peer that cannot use the SFU leaves the call). */
   private forceBreak(): void {
     this.breakTimer = null;
-    for (const peerId of [...this.breakPending]) {
-      if (!this.publishers.has(peerId)) continue;
-      this.breakPending.delete(peerId);
-      this.host.closeP2pMedia(peerId);
-    }
+    for (const peerId of [...this.breakPending]) this.host.closeP2pMedia(peerId);
+    this.breakPending.clear();
   }
 
   private clearBreak(): void {
@@ -325,7 +396,8 @@ export class SfuCoordinator {
   private returnToP2p(quota: boolean): void {
     this.generation++;
     this.clearBreak();
-    this.currentMode = "p2p";
+    this.clearRetry();
+    this.roomMode = "p2p";
     if (quota) {
       this.capped = true;
       this.dataSaver = true;
@@ -342,7 +414,7 @@ export class SfuCoordinator {
     this.returnWaiting = waiting;
     this.returnTimer = setTimeout(() => {
       this.clearReturn();
-      if (this.currentMode === "p2p") this.stopSfuPieces();
+      if (this.roomMode === "p2p") this.stopSfuPieces();
     }, MAKE_BEFORE_BREAK_MS);
   }
 
@@ -352,7 +424,7 @@ export class SfuCoordinator {
     this.returnWaiting.delete(peerId);
     if (this.returnWaiting.size === 0) {
       this.clearReturn();
-      if (this.currentMode === "p2p") this.stopSfuPieces();
+      if (this.roomMode === "p2p") this.stopSfuPieces();
     }
   }
 
@@ -365,6 +437,7 @@ export class SfuCoordinator {
   private onRoomEnded(): void {
     this.generation++;
     this.clearBreak();
+    this.clearRetry();
     this.clearReturn();
     this.stopSfuPieces();
     this.host.notice("quota-ended");
@@ -378,7 +451,6 @@ export class SfuCoordinator {
     this.keys = null;
     this.sfuStreams.clear();
     this.publishers.clear();
-    this.inbox = [];
     if (transport) void transport.stop().catch(() => {});
     if (e2ee) e2ee.stop();
   }
@@ -392,7 +464,7 @@ export class SfuCoordinator {
   }
 
   onLocalStreamChanged(): void {
-    if (this.transport && this.currentMode === "sfu") {
+    if (this.transport && this.roomMode === "sfu") {
       void this.transport.replaceLocal(this.host.outboundStream()).catch(() => {});
     }
   }
@@ -405,7 +477,7 @@ export class SfuCoordinator {
 
   /** Recomputes every remote camera layer (off-page tiles get `null`). */
   refreshLayers(): void {
-    if (!this.transport || this.currentMode !== "sfu") return;
+    if (!this.transport || this.roomMode !== "sfu") return;
     const peers = this.host.remotePeers();
     const visible = this.host.visiblePeerIds();
     const visibleTiles = visible ? visible.size : peers.length + 1;
@@ -430,7 +502,7 @@ export class SfuCoordinator {
   /** SFU mode: chat goes through the hub encrypted with the room key; queued until a key exists. */
   sendChat(message: RoomChatMessage): void {
     if (!this.keys?.send) {
-      this.outbox.push(message);
+      if (this.outbox.length < MAX_PENDING_CHATS) this.outbox.push(message);
       return;
     }
     this.sealAndSend(message);
@@ -453,23 +525,23 @@ export class SfuCoordinator {
     for (const message of queued) this.host.sendToHub({ type: "CHAT_MESSAGE", message });
   }
 
-  /** Only while the SFU pieces are up; in plain P2P a text that looks sealed is shown as is. */
+  /** While the room is on the SFU (or keys are up); in plain P2P a text that looks sealed is shown as is. */
   isSealedChat(message: RoomChatMessage): boolean {
-    return this.keys !== null && message.text.startsWith(SEALED_CHAT_PREFIX);
+    return (this.roomMode === "sfu" || this.keys !== null) && message.text.startsWith(SEALED_CHAT_PREFIX);
   }
 
-  /** Decrypts a sealed chat; held until the key arrives when its keyId is not installed yet. */
+  /** Decrypts a sealed chat; held (never shown sealed) until a key for its keyId exists. */
   receiveSealedChat(message: RoomChatMessage): void {
-    if (!this.keys) return;
     const now = Date.now();
-    this.inbox = this.inbox.filter((p) => now - p.at < PENDING_CHAT_TTL_MS);
+    this.inbox = this.inbox.filter((p) => now - p.at < PENDING_CHAT_TTL_MS && p.message.id !== message.id);
     void this.tryOpen(message, now);
   }
 
   private async tryOpen(message: RoomChatMessage, at: number): Promise<void> {
     const keys = this.keys;
-    if (!keys) return;
-    const res = await openChatText(message.id, message.text, keys.recv);
+    const res = keys
+      ? await openChatText(message.id, message.text, keys.recv)
+      : ({ ok: false, reason: "missing-key" } as const);
     if (res.ok) {
       this.host.deliverChat({ ...message, text: res.text });
     } else if (res.reason === "missing-key" && this.inbox.length < MAX_PENDING_CHATS) {
@@ -489,12 +561,19 @@ export class SfuCoordinator {
     for (const p of pending) void this.tryOpen(p.message, p.at);
   }
 
+  /** A data-only (file) connection closed: true when that peer needs its P2P media back. */
+  needsMediaAfterDataOnly(): boolean {
+    return this.roomMode === "p2p";
+  }
+
   dispose(): void {
     this.generation++;
     this.clearBreak();
+    this.clearRetry();
     this.clearReturn();
     this.stopSfuPieces();
     this.outbox = [];
-    this.currentMode = "p2p";
+    this.inbox = [];
+    this.roomMode = "p2p";
   }
 }

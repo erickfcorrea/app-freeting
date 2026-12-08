@@ -108,6 +108,8 @@ export type RoomSignalPayload =
       /** Aviso local sobre o transporte (emitido localmente, nunca pela rede). */
       type: "TRANSPORT_NOTICE";
       kind: TransportNoticeKind;
+      /** A chamada não pode continuar: a interface sai pelo caminho normal. */
+      fatal?: boolean;
     }
   | {
       type: "WAITING_ROOM_STATE";

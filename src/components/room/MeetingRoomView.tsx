@@ -862,7 +862,8 @@ export function MeetingRoomView({
           spawnReaction(payload.emoji, payload.senderName);
         } else if (
           payload.type === "TRANSPORT_NOTICE" &&
-          payload.kind === "quota-ended"
+          (payload.kind === "quota-ended" ||
+            (payload.kind === "sfu-unavailable" && payload.fatal))
         ) {
           // Mesmo caminho de "sair": finaliza a gravação local normalmente.
           void endCallRef.current?.();

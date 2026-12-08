@@ -113,7 +113,10 @@ export class FreetingWebRtcRoomEngine {
       iceServers: () => this.activeIceServers,
       outboundStream: () => this.buildUnifiedOutboundStream(),
       sendToHub: (signal) => this.sendSignalToServer(signal),
-      notice: (kind) => this.onSignalCallback({ type: "TRANSPORT_NOTICE", kind }),
+      notice: (kind, fatal) =>
+        this.onSignalCallback(
+          fatal ? { type: "TRANSPORT_NOTICE", kind, fatal } : { type: "TRANSPORT_NOTICE", kind }
+        ),
       remoteStream: (peerId, stream) => this.onRemoteStreamCallback(peerId, stream),
       remotePeers: () =>
         Array.from(this.knownRoster.values())
@@ -128,7 +131,12 @@ export class FreetingWebRtcRoomEngine {
         if (!this.dataOnlyPeers.has(peerId)) this.closePeer(peerId);
       },
       rebuildP2p: () => this.rebuildP2pMesh(),
-      deliverChat: (message) => this.onSignalCallback({ type: "CHAT_MESSAGE", message }),
+      deliverChat: (message) => {
+        // Marca como visto só depois de decifrar (uma cópia cifrada não bloqueia a original).
+        if (this.seenChatIds.has(message.id)) return;
+        this.seenChatIds.add(message.id);
+        this.onSignalCallback({ type: "CHAT_MESSAGE", message });
+      },
       leave: () => {
         if (!this.isDisconnecting) this.disconnect();
       },
@@ -170,11 +178,12 @@ export class FreetingWebRtcRoomEngine {
 
   /** Volta do SFU: refaz a malha P2P com todos (o lado de id menor oferece). */
   private rebuildP2pMesh(): void {
+    // Conexões só de dados (arquivo) também saem: cada peer precisa de uma conexão com mídia.
     for (const peerId of Array.from(this.peerConnections.keys())) {
-      if (!this.dataOnlyPeers.has(peerId)) this.closePeer(peerId);
+      this.closePeer(peerId);
     }
     for (const peerId of this.knownRoster.keys()) {
-      if (peerId === this.localId || this.dataOnlyPeers.has(peerId)) continue;
+      if (peerId === this.localId) continue;
       void this.ensurePeerConnection(peerId, this.isDeterministicOfferInitiator(peerId));
     }
   }
@@ -681,6 +690,17 @@ export class FreetingWebRtcRoomEngine {
           // Conexão sob demanda (arquivo em SFU): acabou o canal, acaba a conexão.
           if (this.dataOnlyPeers.has(remotePeerId) && this.peerConnections.get(remotePeerId) === pc) {
             this.closePeer(remotePeerId);
+            // Sala em P2P: esse peer precisa da conexão com mídia de volta.
+            if (
+              !this.isDisconnecting &&
+              this.sfu.needsMediaAfterDataOnly() &&
+              this.knownRoster.has(remotePeerId)
+            ) {
+              void this.ensurePeerConnection(
+                remotePeerId,
+                this.isDeterministicOfferInitiator(remotePeerId)
+              );
+            }
           }
         }
       };
@@ -1652,11 +1672,11 @@ export class FreetingWebRtcRoomEngine {
   private async handleIncomingSignal(data: RoomSignalPayload): Promise<void> {
     if (data.type === "CHAT_MESSAGE") {
       if (this.seenChatIds.has(data.message.id)) return;
-      this.seenChatIds.add(data.message.id);
       if (this.sfu.isSealedChat(data.message)) {
         this.sfu.receiveSealedChat(data.message);
         return;
       }
+      this.seenChatIds.add(data.message.id);
     }
 
     if (data.type === "PEER_ANNOUNCE") {
