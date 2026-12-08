@@ -575,6 +575,10 @@ const ParticipantTileCard = memo(function ParticipantTileCard({
   );
 });
 
+const DISPLAY_NAME_STORAGE_KEY = "freeting_display_name_v1";
+/** A partir de quantas pessoas a malha P2P começa a pesar (cada um envia vídeo a todos). */
+const LARGE_MESH_THRESHOLD = 6;
+
 export function MeetingRoomView({
   roomCode,
   initialIsCreator = false,
@@ -586,12 +590,17 @@ export function MeetingRoomView({
 }) {
   const router = useRouter();
 
-  const [inPreJoinLobby, setInPreJoinLobby] = useState<boolean>(
-    !initialIsCreator
-  );
-  const [displayName, setDisplayName] = useState<string>(() =>
-    initialIsCreator ? "Organizador" : ""
-  );
+  // Todos passam pela pré-entrada (inclusive quem criou a reunião): dá para testar
+  // câmera/microfone e escolher o nome antes de aparecer para os outros.
+  const [inPreJoinLobby, setInPreJoinLobby] = useState<boolean>(true);
+  const [displayName, setDisplayName] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return (localStorage.getItem(DISPLAY_NAME_STORAGE_KEY) || "").slice(0, 60);
+    } catch {
+      return "";
+    }
+  });
   const [isCreatorRole, setIsCreatorRole] =
     useState<boolean>(initialIsCreator);
 
@@ -673,6 +682,7 @@ export function MeetingRoomView({
 
   const [isCallEnded, setIsCallEnded] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [largeMeshDismissed, setLargeMeshDismissed] = useState(false);
   const [signalingState, setSignalingState] = useState<
     "connecting" | "connected" | "reconnecting"
   >("connecting");
@@ -2792,6 +2802,13 @@ export function MeetingRoomView({
             onSubmit={(e) => {
               e.preventDefault();
               unlockAndNudgeRemoteAudio();
+              try {
+                const name = displayName.trim().slice(0, 60);
+                if (name) localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, name);
+                else localStorage.removeItem(DISPLAY_NAME_STORAGE_KEY);
+              } catch {
+                // armazenamento bloqueado (aba anônima): segue sem lembrar o nome
+              }
               setInPreJoinLobby(false);
             }}
             className={`lg:col-span-5 rounded-[26px] p-6 sm:p-7 space-y-5 w-full ${
@@ -2802,7 +2819,7 @@ export function MeetingRoomView({
           >
             <div>
               <h1 className="text-2xl sm:text-3xl font-bold text-white">
-                Pronto para participar?
+                {isCreatorRole ? "Pronto para começar?" : "Pronto para participar?"}
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 mt-1.5">
                 Sala:{" "}
@@ -2824,7 +2841,13 @@ export function MeetingRoomView({
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Digite seu nome para entrar"
+                placeholder={
+                  isCreatorRole
+                    ? "Como os convidados vão te ver (opcional)"
+                    : "Digite seu nome para entrar"
+                }
+                maxLength={60}
+                autoComplete="name"
                 className="w-full bg-[#0D1016] ring-1 ring-white/15 focus:ring-2 focus:ring-teal-400 rounded-xl px-4 py-3 text-base text-white placeholder-slate-500 focus:outline-none"
               />
             </div>
@@ -2838,7 +2861,7 @@ export function MeetingRoomView({
                     : "bg-[#0F766E] hover:bg-[#115E59] text-white shadow-lg"
                 }`}
               >
-                Participar agora
+                {isCreatorRole ? "Iniciar reunião" : "Participar agora"}
               </button>
               <button
                 type="button"
@@ -3159,6 +3182,39 @@ export function MeetingRoomView({
           </span>
         </div>
       )}
+
+      {participants.length >= LARGE_MESH_THRESHOLD &&
+        !lowDataMode &&
+        !largeMeshDismissed &&
+        !isCallEnded && (
+          <div
+            role="status"
+            className="shrink-0 px-3 py-1.5 bg-slate-800/95 border-b border-white/10 text-slate-100 text-xs flex items-center justify-center gap-2 flex-wrap text-center"
+          >
+            <span>
+              {participants.length} pessoas na sala: como cada pessoa envia vídeo para
+              todas as outras, a chamada pode travar em conexões mais fracas.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setLowDataMode(true);
+                showToast("Economia de dados ativada: prioridade para voz e tela");
+              }}
+              className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-bold cursor-pointer"
+            >
+              Ativar economia de dados
+            </button>
+            <button
+              type="button"
+              onClick={() => setLargeMeshDismissed(true)}
+              aria-label="Dispensar aviso de sala cheia"
+              className="h-8 w-8 rounded-lg hover:bg-white/10 inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
       {remoteRecorders.length > 0 && (
         <div
