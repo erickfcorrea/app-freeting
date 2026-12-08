@@ -73,6 +73,7 @@ import { ParticipantTileCard } from "./ParticipantTileCard";
 import { PreJoinLobby } from "./PreJoinLobby";
 import { useRoomRecording } from "@/hooks/useRoomRecording";
 import { useRoomShortcuts } from "@/hooks/useRoomShortcuts";
+import { useScreenShare } from "@/hooks/useScreenShare";
 import type { LiveUnlimitedMediaRecorder } from "@/services/recordingVault";
 import { MoreOptionsMenu } from "./MoreOptionsMenu";
 import { CameraControl } from "./CameraControl";
@@ -1340,121 +1341,23 @@ export function MeetingRoomView({
    * - Optimizes track sharpness (`contentHint = "detail"`)
    * - Hides full-screen local mirror by default so sharing full monitor NEVER loops infinitely
    */
-  const startOrSwitchScreenShare = useCallback(async () => {
-    unlockAndNudgeRemoteAudio();
-
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getDisplayMedia !== "function"
-    ) {
-      showToast(
-        "Compartilhamento de tela disponível apenas em navegadores de computador."
-      );
-      return;
-    }
-
-    try {
-      const displayConstraints = {
-        video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 15, max: 30 },
-        },
-        audio: true,
-        selfBrowserSurface: "exclude",
-        surfaceSwitching: "include",
-        systemAudio: "include",
-      } as DisplayMediaStreamOptions;
-
-      const displayStream =
-        await navigator.mediaDevices.getDisplayMedia(displayConstraints);
-
-      // Stop previous screen stream if switching windows/tabs mid-presentation
-      if (screenStreamRef.current) {
-        releaseMediaStream(screenStreamRef.current);
-      }
-      screenStreamRef.current = displayStream;
-
-      const videoTrack = displayStream.getVideoTracks()[0];
-      if (videoTrack) {
-        if ("contentHint" in videoTrack) {
-          try {
-            videoTrack.contentHint = "detail";
-          } catch {
-            // ignore
-          }
-        }
-        videoTrack.onended = () => {
-          screenStreamRef.current = null;
-          setIsScreenSharing(false);
-          setShowLocalScreenPreview(false);
-          webrtcEngineRef.current?.updateLocalParticipantMeta({
-            isScreenSharing: false,
-            isCameraOff,
-          });
-          setParticipants((prev) =>
-            prev.map((p) =>
-              p.isLocal ? { ...p, isScreenSharing: false, isCameraOff } : p
-            )
-          );
-          webrtcEngineRef.current?.updateLocalStream(
-            getEffectiveOutboundStream()
-          );
-          showToast("Apresentação de tela encerrada");
-        };
-      }
-
-      setShowLocalScreenPreview(false);
-      setIsScreenSharing(true);
-      setParticipants((prev) =>
-        prev.map((p) => (p.isLocal ? { ...p, isScreenSharing: true } : p))
-      );
-      webrtcEngineRef.current?.updateLocalParticipantMeta({
-        isScreenSharing: true,
-        isCameraOff: false,
-      });
-      recorderRef.current?.attachAudioStream(displayStream);
-      webrtcEngineRef.current?.updateLocalStream(getEffectiveOutboundStream());
-      showToast("Apresentando tela (Proteção Anti-Espelho Infinito ativa)");
-    } catch {
-      if (!isScreenSharing) {
-        showToast("Compartilhamento de tela cancelado");
-      }
-    }
-  }, [
-    isCameraOff,
+  const {
+    startOrSwitchScreenShare,
+    stopScreenShare,
+    toggleScreenShare: handleToggleScreenShare,
+  } = useScreenShare({
     isScreenSharing,
+    setIsScreenSharing,
+    setShowLocalScreenPreview,
+    isCameraOff,
+    setParticipants,
+    screenStreamRef,
+    webrtcEngineRef,
+    recorderRef,
     getEffectiveOutboundStream,
     unlockAndNudgeRemoteAudio,
     showToast,
-  ]);
-
-  const stopScreenShare = useCallback(() => {
-    releaseMediaStream(screenStreamRef.current);
-    screenStreamRef.current = null;
-    setIsScreenSharing(false);
-    setShowLocalScreenPreview(false);
-    setParticipants((prev) =>
-      prev.map((p) =>
-        p.isLocal ? { ...p, isScreenSharing: false, isCameraOff } : p
-      )
-    );
-    webrtcEngineRef.current?.updateLocalParticipantMeta({
-      isScreenSharing: false,
-      isCameraOff,
-    });
-    webrtcEngineRef.current?.updateLocalStream(getEffectiveOutboundStream());
-    showToast("Apresentação de tela encerrada");
-  }, [isCameraOff, getEffectiveOutboundStream, showToast]);
-
-  const handleToggleScreenShare = useCallback(async () => {
-    if (!isScreenSharing) {
-      await startOrSwitchScreenShare();
-    } else {
-      stopScreenShare();
-    }
-  }, [isScreenSharing, startOrSwitchScreenShare, stopScreenShare]);
+  });
 
   // Gravação local: estado e ações ficam em useRoomRecording; a sala só cuida do aviso
   // LGPD no chat e de abrir a gaveta de gravações ao terminar.
