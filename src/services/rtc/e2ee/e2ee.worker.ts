@@ -9,7 +9,7 @@ import { decryptFrame, encryptFrame, unencryptedBytes, type MediaKind } from "./
 type Side = "send" | "receive";
 type EncodedFrame = { data: ArrayBuffer; type?: string };
 type WorkerMessage =
-  | { op: "setKey"; keyId: number; raw: ArrayBuffer | CryptoKey }
+  | { op: "setKey"; keyId: number; raw: ArrayBuffer | ArrayBufferView | CryptoKey }
   | { op: "dropKey"; keyId: number }
   | { op: "stream"; side: Side; kind: MediaKind; readable: ReadableStream<EncodedFrame>; writable: WritableStream<EncodedFrame> };
 
@@ -19,9 +19,9 @@ let currentKeyId: number | null = null;
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
-async function setKey(keyId: number, raw: ArrayBuffer | CryptoKey): Promise<void> {
-  const key = raw instanceof ArrayBuffer
-    ? await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"])
+async function setKey(keyId: number, raw: ArrayBuffer | ArrayBufferView | CryptoKey): Promise<void> {
+  const key = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
+    ? await crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"])
     : raw;
   keys.delete(keyId);
   keys.set(keyId, key);

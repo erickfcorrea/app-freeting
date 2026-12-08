@@ -54,25 +54,38 @@ async function deriveWrappingKey(myPrivate: CryptoKey, theirPublicB64: string): 
   );
 }
 
+/** Binds a wrapped key to its room and keyId (AES-GCM additionalData) so it can't be replayed elsewhere. */
+export type WrapAad = { roomCode: string; keyId: number };
+
+function aadBytes(aad: WrapAad): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(JSON.stringify(["freeting-e2ee-wrap-v1", aad.roomCode, aad.keyId])) as Uint8Array<ArrayBuffer>;
+}
+
 export async function wrapRoomKey(
   raw: ArrayBuffer,
   myPrivate: CryptoKey,
   theirPublicB64: string,
+  aad: WrapAad,
 ): Promise<{ wrappedKey: string; iv: string }> {
   const wrappingKey = await deriveWrappingKey(myPrivate, theirPublicB64);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrappingKey, raw);
+  const wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aadBytes(aad) }, wrappingKey, raw);
   return { wrappedKey: toB64(wrapped), iv: toB64(iv) };
 }
 
-/** Throws if the message was not wrapped for this identity by the given sender. */
+/** Throws if the message was not wrapped for this identity by the given sender, room and keyId. */
 export async function unwrapRoomKey(
   msg: { wrappedKey: string; iv: string },
   myPrivate: CryptoKey,
   theirPublicB64: string,
+  aad: WrapAad,
 ): Promise<CryptoKey> {
   const wrappingKey = await deriveWrappingKey(myPrivate, theirPublicB64);
-  const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(msg.iv) }, wrappingKey, fromB64(msg.wrappedKey));
+  const raw = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromB64(msg.iv), additionalData: aadBytes(aad) },
+    wrappingKey,
+    fromB64(msg.wrappedKey),
+  );
   return importRoomKey(raw);
 }
 
