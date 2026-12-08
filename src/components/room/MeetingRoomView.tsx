@@ -3,15 +3,10 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Mic,
-  MicOff,
-  Video,
-  VideoOff,
   MonitorUp,
   Smile,
   Captions,
   Hand,
-  MoreVertical,
   PhoneOff,
   MessageSquare,
   LayoutGrid,
@@ -22,7 +17,6 @@ import {
   Copy,
   Check,
   X,
-  ChevronUp,
   ChevronLeft,
   ChevronRight,
   Maximize2,
@@ -36,11 +30,9 @@ import {
   Share2,
   RefreshCw,
   Volume2,
-  Sliders,
   Zap,
   ShieldCheck,
   ZoomIn,
-  Settings,
 } from "lucide-react";
 import { formatShareableLink, generateSecurePeerId } from "@/domain/roomCode";
 import {
@@ -83,15 +75,19 @@ import { ActiveRecordingPill, LiveHeaderClock } from "./RoomHeaderWidgets";
 import { RemoteAudioTrackPlayer, RemoteVideoSurface } from "./RemoteMedia";
 import { ParticipantTileCard } from "./ParticipantTileCard";
 import { PreJoinLobby } from "./PreJoinLobby";
+import { MoreOptionsMenu } from "./MoreOptionsMenu";
+import { CameraControl } from "./CameraControl";
+import { MicControl } from "./MicControl";
+import { REACTION_EMOJIS, type LocalDeviceOption } from "./roomShared";
+import { MobileDeviceModal } from "./MobileDeviceModal";
+import { MobileToolsSheet } from "./MobileToolsSheet";
+import { MobileControlDock } from "./MobileControlDock";
 import { SecurityPanel } from "./SecurityPanel";
 import { PeoplePanel } from "./PeoplePanel";
 import { ChatPanel } from "./ChatPanel";
 import { ActivitiesPanel } from "./ActivitiesPanel";
 
-/** Opção de dispositivo listada pela própria sala (sem o campo `kind` do catálogo). */
-type LocalDeviceOption = { deviceId: string; label: string };
 
-const REACTION_EMOJIS = ["👍", "❤️", "🎉", "👏", "😂", "😮"];
 const MAX_CONCURRENT_REACTIONS = 10;
 const MAX_STORED_CAPTIONS = 120;
 
@@ -3003,372 +2999,60 @@ export function MeetingRoomView({
         )}
       </div>
 
-      {/* ========================================================================
-          MOBILE ERGONOMIC 5-BUTTON DOCK (< md)
-          Preserves instant thumb-zone muscle memory: Mic, Cam, Reactions, Tools, End
-         ======================================================================== */}
-      <footer className="md:hidden h-19 px-3 flex items-center justify-center shrink-0 relative">
-        {showReactionBar && (
-          <div className="absolute bottom-21 left-1/2 -translate-x-1/2 bg-[#10141D] ring-1 ring-white/15 rounded-2xl px-3.5 py-2 flex items-center gap-2.5 shadow-2xl z-40">
-            {REACTION_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  const localSender =
-                    displayName.trim() ||
-                    (isCreatorRole ? "Organizador" : "Participante");
-                  spawnReaction(emoji, localSender);
-                  webrtcEngineRef.current?.broadcast({
-                    type: "REACTION",
-                    emoji,
-                    senderName: localSender,
-                  });
-                }}
-                className="text-2xl active:scale-125 transition-transform cursor-pointer px-1"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
+      <MobileControlDock
+        displayName={displayName}
+        isCreatorRole={isCreatorRole}
+        isMuted={isMuted}
+        isCameraOff={isCameraOff}
+        lowDataMode={lowDataMode}
+        isCaptionsOn={isCaptionsOn}
+        isHandRaised={isHandRaised}
+        setShowMobileToolsSheet={setShowMobileToolsSheet}
+        showReactionBar={showReactionBar}
+        setShowReactionBar={setShowReactionBar}
+        recordingSession={recordingSession}
+        webrtcEngineRef={webrtcEngineRef}
+        spawnReaction={spawnReaction}
+        handleToggleMic={handleToggleMic}
+        handleToggleCamera={handleToggleCamera}
+        requestLeave={requestLeave}
+      />
 
-        <div className="flex items-center justify-between w-full max-w-sm bg-[#10141D]/95 backdrop-blur-xl ring-1 ring-white/12 rounded-[22px] px-2.5 py-2 shadow-2xl">
-          <button
-            type="button"
-            onClick={handleToggleMic}
-            aria-pressed={!isMuted}
-            aria-label={isMuted ? "Ativar microfone" : "Desativar microfone"}
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors relative cursor-pointer ${
-              isMuted
-                ? "bg-slate-700 text-white ring-1 ring-white/25"
-                : "bg-emerald-500 text-slate-950"
-            }`}
-          >
-            {isMuted ? (
-              <MicOff className="w-5 h-5" />
-            ) : (
-              <Mic className="w-5 h-5" />
-            )}
-          </button>
+      <MobileToolsSheet
+        lowDataMode={lowDataMode}
+        setLowDataMode={setLowDataMode}
+        isCaptionsOn={isCaptionsOn}
+        isHandRaised={isHandRaised}
+        showMobileToolsSheet={showMobileToolsSheet}
+        setShowMobileToolsSheet={setShowMobileToolsSheet}
+        setShowMobileDeviceModal={setShowMobileDeviceModal}
+        setActiveDrawer={setActiveDrawer}
+        recordingSession={recordingSession}
+        showToast={showToast}
+        unlockAndNudgeRemoteAudio={unlockAndNudgeRemoteAudio}
+        refreshMediaDevices={refreshMediaDevices}
+        handleFlipMobileCamera={handleFlipMobileCamera}
+        handleStartUnlimitedRecording={handleStartUnlimitedRecording}
+        handleStopAndDownloadRecording={handleStopAndDownloadRecording}
+        handleToggleCaptions={handleToggleCaptions}
+        handleToggleHandRaise={handleToggleHandRaise}
+        handleCopyRoomLink={handleCopyRoomLink}
+      />
 
-          <button
-            type="button"
-            onClick={handleToggleCamera}
-            aria-pressed={!isCameraOff}
-            aria-label={isCameraOff ? "Ativar câmera" : "Desativar câmera"}
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
-              isCameraOff
-                ? "bg-slate-700 text-white ring-1 ring-white/25"
-                : "bg-emerald-500 text-slate-950"
-            }`}
-          >
-            {isCameraOff ? (
-              <VideoOff className="w-5 h-5" />
-            ) : (
-              <Video className="w-5 h-5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowReactionBar((v) => !v)}
-            aria-label="Reações"
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
-              showReactionBar
-                ? "bg-amber-400 text-slate-950"
-                : "bg-white/[0.06] text-slate-200"
-            }`}
-          >
-            <Smile className="w-5 h-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowMobileToolsSheet(true)}
-            aria-label="Mais ferramentas da reunião"
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors relative cursor-pointer ${
-              recordingSession || isHandRaised || isCaptionsOn || lowDataMode
-                ? "bg-teal-500/25 text-teal-300 ring-1 ring-teal-400/40"
-                : "bg-white/[0.06] text-slate-200"
-            }`}
-          >
-            <MoreVertical className="w-5 h-5" />
-            {recordingSession && (
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 absolute top-1 right-1" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={requestLeave}
-            aria-label="Encerrar e sair da chamada"
-            className="w-15 h-12 rounded-2xl bg-rose-600 active:bg-rose-500 text-white flex items-center justify-center shadow-md cursor-pointer"
-          >
-            <PhoneOff className="w-5 h-5" />
-          </button>
-        </div>
-      </footer>
-
-      {/* MOBILE ALL-TOOLS ACTION SHEET */}
-      {showMobileToolsSheet && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="md:hidden fixed inset-0 bg-black/70 z-50 flex items-end"
-          onClick={() => setShowMobileToolsSheet(false)}
-        >
-          <DialogBehavior onClose={() => setShowMobileToolsSheet(false)} />
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full bg-[#151A23] ring-1 ring-white/15 rounded-t-3xl p-5 safe-bottom space-y-4 animate-sheet-up"
-          >
-            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">
-                Controles e Ferramentas
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowMobileToolsSheet(false)}
-                className="h-8 w-8 rounded-xl bg-white/[0.06] text-slate-300 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  unlockAndNudgeRemoteAudio();
-                  showToast("Áudio da chamada sincronizado e ativo");
-                }}
-                className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
-              >
-                <Volume2 className="w-5 h-5 text-emerald-400" />
-                <span>Ativar Som</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  handleFlipMobileCamera();
-                }}
-                className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
-              >
-                <RefreshCw className="w-5 h-5 text-emerald-300" />
-                <span>Virar Câmera</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  setLowDataMode((v) => !v);
-                  showToast(
-                    !lowDataMode
-                      ? "Modo Otimizado ativado"
-                      : "Modo HD restaurado"
-                  );
-                }}
-                className={`p-3 rounded-2xl flex flex-col items-center gap-2 font-semibold cursor-pointer ${
-                  lowDataMode
-                    ? "bg-emerald-500 text-slate-950 font-bold"
-                    : "bg-white/[0.05] ring-1 ring-white/10 text-white"
-                }`}
-              >
-                <Zap className="w-5 h-5" />
-                <span>{lowDataMode ? "Economia ON" : "Otimizar Rede"}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  if (!recordingSession) handleStartUnlimitedRecording();
-                  else handleStopAndDownloadRecording();
-                }}
-                className={`p-3 rounded-2xl flex flex-col items-center gap-2 font-semibold cursor-pointer ${
-                  recordingSession
-                    ? "bg-rose-600 text-white font-bold"
-                    : "bg-white/[0.05] ring-1 ring-white/10 text-white"
-                }`}
-              >
-                <Disc className="w-5 h-5 text-rose-400" />
-                <span>{recordingSession ? "Parar REC" : "Gravar Local"}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  handleToggleHandRaise();
-                }}
-                className={`p-3 rounded-2xl flex flex-col items-center gap-2 font-semibold cursor-pointer ${
-                  isHandRaised
-                    ? "bg-amber-400 text-slate-950 font-bold"
-                    : "bg-white/[0.05] ring-1 ring-white/10 text-white"
-                }`}
-              >
-                <Hand className="w-5 h-5" />
-                <span>{isHandRaised ? "Abaixar Mão" : "Levantar Mão"}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  handleToggleCaptions();
-                }}
-                className={`p-3 rounded-2xl flex flex-col items-center gap-2 font-semibold cursor-pointer ${
-                  isCaptionsOn
-                    ? "bg-emerald-500 text-slate-950 font-bold"
-                    : "bg-white/[0.05] ring-1 ring-white/10 text-white"
-                }`}
-              >
-                <Captions className="w-5 h-5" />
-                <span>Legendas CC</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  refreshMediaDevices();
-                  setShowMobileDeviceModal(true);
-                }}
-                className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
-              >
-                <Sliders className="w-5 h-5 text-emerald-300" />
-                <span>Dispositivos</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  handleCopyRoomLink();
-                }}
-                className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
-              >
-                <Copy className="w-5 h-5 text-teal-400" />
-                <span>Copiar Link</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMobileToolsSheet(false);
-                  setActiveDrawer("security");
-                }}
-                className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
-              >
-                <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                <span>LGPD & Sala</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MOBILE AUDIO/VIDEO DEVICE MODAL */}
-      {showMobileDeviceModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 bg-black/70 z-50 flex items-end sm:items-center justify-center sm:p-4"
-          onClick={() => setShowMobileDeviceModal(false)}
-        >
-          <DialogBehavior onClose={() => setShowMobileDeviceModal(false)} />
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#10141D] ring-1 ring-white/15 rounded-t-3xl sm:rounded-3xl p-5 safe-bottom space-y-4 text-xs text-white animate-sheet-up"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                Áudio, Microfone e Câmera
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowMobileDeviceModal(false)}
-                className="h-8 w-8 rounded-xl bg-white/[0.06] flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="bg-white/[0.04] ring-1 ring-white/10 rounded-2xl p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Nível do seu microfone</span>
-                <span className="text-emerald-400 font-bold">
-                  {isMuted ? "Silenciado" : "Captando"}
-                </span>
-              </div>
-              <div className="w-full h-2 bg-black/50 rounded-full overflow-hidden">
-                <div
-                  style={{
-                    width: `${isMuted ? 0 : Math.max(6, micInputLevel)}%`,
-                  }}
-                  className="h-full bg-emerald-400 transition-all duration-75"
-                />
-              </div>
-            </div>
-
-            {audioInputs.length > 0 && (
-              <div className="space-y-1.5">
-                <label className="text-slate-400 font-semibold block">
-                  Microfone
-                </label>
-                <select
-                  value={selectedMicId}
-                  onChange={(e) => handleSelectMicDevice(e.target.value)}
-                  className="w-full bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3 py-2.5 text-sm text-white"
-                >
-                  {audioInputs.map((m) => (
-                    <option key={m.deviceId} value={m.deviceId}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {videoInputs.length > 0 && (
-              <div className="space-y-1.5">
-                <label className="text-slate-400 font-semibold block">
-                  Câmera
-                </label>
-                <select
-                  value={selectedCamId}
-                  onChange={(e) => handleSelectCameraDevice(e.target.value)}
-                  className="w-full bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3 py-2.5 text-sm text-white"
-                >
-                  {videoInputs.map((c) => (
-                    <option key={c.deviceId} value={c.deviceId}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                unlockAndNudgeRemoteAudio();
-                setShowMobileDeviceModal(false);
-                showToast("Saída de som sincronizada!");
-              }}
-              className="w-full h-11 rounded-xl bg-emerald-500 text-slate-950 font-bold cursor-pointer"
-            >
-              Concluir e Sincronizar Áudio
-            </button>
-          </div>
-        </div>
-      )}
+      <MobileDeviceModal
+        isMuted={isMuted}
+        micInputLevel={micInputLevel}
+        audioInputs={audioInputs}
+        videoInputs={videoInputs}
+        selectedMicId={selectedMicId}
+        selectedCamId={selectedCamId}
+        showMobileDeviceModal={showMobileDeviceModal}
+        setShowMobileDeviceModal={setShowMobileDeviceModal}
+        showToast={showToast}
+        unlockAndNudgeRemoteAudio={unlockAndNudgeRemoteAudio}
+        handleSelectMicDevice={handleSelectMicDevice}
+        handleSelectCameraDevice={handleSelectCameraDevice}
+      />
 
       {/* ========================================================================
           DESKTOP FLOATING TACTILE CONTROL DOCK (md:flex)
@@ -3419,237 +3103,42 @@ export function MeetingRoomView({
               : "bg-[#10141D]/95 backdrop-blur-xl ring-1 ring-white/12"
           }`}
         >
-          {/* 1. Split Microphone + Speaker Selector */}
-          <div className="relative flex items-center bg-white/[0.04] rounded-2xl h-11 p-1 ring-1 ring-white/[0.07]">
-            <button
-              type="button"
-              onClick={() => {
-                refreshMediaDevices();
-                setShowReactionBar(false);
-                setShowMoreMenu(false);
-                setOpenDeviceMenu((m) => (m === "mic" ? null : "mic"));
-              }}
-              title="Selecionar microfone e alto-falante"
-              aria-label="Opções de microfone e saída de som"
-              className="px-1.5 h-full rounded-l-xl hover:bg-white/10 text-slate-300 flex items-center cursor-pointer"
-            >
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleMic}
-              aria-pressed={!isMuted}
-              aria-label={
-                isMuted
-                  ? "Ativar microfone (Alt+M)"
-                  : "Desativar microfone (Alt+M)"
-              }
-              title={
-                isMuted
-                  ? "Ativar microfone (Alt+M)"
-                  : "Silenciar microfone (Alt+M)"
-              }
-              className={`h-9 px-3 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                isMuted
-                  ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
-                  : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
-              }`}
-            >
-              {isMuted ? (
-                <MicOff className="w-4 h-4" />
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-              <span className="hidden xl:inline">
-                {isMuted ? "Mudo" : "Áudio"}
-              </span>
-            </button>
+      <MicControl
+        isMuted={isMuted}
+        micInputLevel={micInputLevel}
+        audioInputs={audioInputs}
+        audioOutputs={audioOutputs}
+        selectedMicId={selectedMicId}
+        selectedSpeakerId={selectedSpeakerId}
+        openDeviceMenu={openDeviceMenu}
+        setOpenDeviceMenu={setOpenDeviceMenu}
+        setShowReactionBar={setShowReactionBar}
+        setShowMoreMenu={setShowMoreMenu}
+        refreshMediaDevices={refreshMediaDevices}
+        handleToggleMic={handleToggleMic}
+        handleSelectMicDevice={handleSelectMicDevice}
+        handleSelectSpeakerDevice={handleSelectSpeakerDevice}
+      />
 
-            {openDeviceMenu === "mic" && (
-              <div className="absolute bottom-14 left-0 w-80 bg-[#10141D] ring-1 ring-white/15 rounded-2xl p-3.5 shadow-2xl z-50 text-xs space-y-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-slate-400 font-semibold">
-                    <span>Nível de entrada do microfone</span>
-                    <span className="font-mono-tabular text-emerald-400">
-                      {isMuted ? "Mudo" : `${micInputLevel}%`}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-[#080A0F] rounded-full overflow-hidden">
-                    <div
-                      style={{
-                        width: `${isMuted ? 0 : Math.max(6, micInputLevel)}%`,
-                      }}
-                      className="h-full bg-emerald-400 transition-all duration-75"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-400 px-1">
-                    Microfones ({audioInputs.length || 1})
-                  </div>
-                  {audioInputs.length === 0 ? (
-                    <div className="px-2 py-1.5 text-slate-300">
-                      Ative o microfone para listar dispositivos
-                    </div>
-                  ) : (
-                    audioInputs.map((m) => (
-                      <button
-                        key={m.deviceId}
-                        type="button"
-                        onClick={() => handleSelectMicDevice(m.deviceId)}
-                        className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
-                          selectedMicId === m.deviceId
-                            ? "bg-emerald-500/20 text-emerald-300 font-semibold"
-                            : "hover:bg-white/10 text-white"
-                        }`}
-                      >
-                        <span className="truncate">{m.label}</span>
-                        {selectedMicId === m.deviceId && (
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                {audioOutputs.length > 0 && (
-                  <div className="space-y-1 border-t border-white/10 pt-2">
-                    <div className="text-[11px] font-semibold text-slate-400 px-1">
-                      Saída de Som / Alto-falantes
-                    </div>
-                    {audioOutputs.map((s) => (
-                      <button
-                        key={s.deviceId}
-                        type="button"
-                        onClick={() => handleSelectSpeakerDevice(s.deviceId)}
-                        className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
-                          selectedSpeakerId === s.deviceId
-                            ? "bg-emerald-500/20 text-emerald-300 font-semibold"
-                            : "hover:bg-white/10 text-white"
-                        }`}
-                      >
-                        <span className="truncate">{s.label}</span>
-                        {selectedSpeakerId === s.deviceId && (
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 2. Split Camera + Layout Density */}
-          <div className="relative flex items-center bg-white/[0.04] rounded-2xl h-11 p-1 ring-1 ring-white/[0.07]">
-            <button
-              type="button"
-              onClick={() => {
-                refreshMediaDevices();
-                setShowReactionBar(false);
-                setShowMoreMenu(false);
-                setOpenDeviceMenu((m) => (m === "camera" ? null : "camera"));
-              }}
-              title="Selecionar câmera e layout de mosaico"
-              aria-label="Opções de câmera e layout"
-              className="px-1.5 h-full rounded-l-xl hover:bg-white/10 text-slate-300 flex items-center cursor-pointer"
-            >
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleCamera}
-              aria-pressed={!isCameraOff}
-              aria-label={
-                isCameraOff
-                  ? "Ativar câmera (Alt+V)"
-                  : "Desativar câmera (Alt+V)"
-              }
-              title={
-                isCameraOff
-                  ? "Ativar câmera (Alt+V)"
-                  : "Desligar câmera (Alt+V)"
-              }
-              className={`h-9 px-3 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                isCameraOff
-                  ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
-                  : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
-              }`}
-            >
-              {isCameraOff ? (
-                <VideoOff className="w-4 h-4" />
-              ) : (
-                <Video className="w-4 h-4" />
-              )}
-              <span className="hidden xl:inline">
-                {isCameraOff ? "Sem Vídeo" : "Vídeo"}
-              </span>
-            </button>
-
-            {openDeviceMenu === "camera" && (
-              <div className="absolute bottom-14 left-0 w-76 bg-[#10141D] ring-1 ring-white/15 rounded-2xl p-3.5 shadow-2xl z-50 text-xs space-y-3">
-                <div className="space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-400 px-1">
-                    Câmeras conectadas ({videoInputs.length || 1})
-                  </div>
-                  {videoInputs.length === 0 ? (
-                    <div className="px-2 py-1.5 text-slate-300">
-                      Ative a câmera para listar dispositivos
-                    </div>
-                  ) : (
-                    videoInputs.map((c) => (
-                      <button
-                        key={c.deviceId}
-                        type="button"
-                        onClick={() => handleSelectCameraDevice(c.deviceId)}
-                        className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
-                          selectedCamId === c.deviceId
-                            ? "bg-emerald-500/20 text-emerald-300 font-semibold"
-                            : "hover:bg-white/10 text-white"
-                        }`}
-                      >
-                        <span className="truncate">{c.label}</span>
-                        {selectedCamId === c.deviceId && (
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                <div className="border-t border-white/10 pt-2.5 space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-400 px-1">
-                    Densidade do mosaico
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([4, 9, 16] as DesktopGridDensity[]).map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() => {
-                          setDesktopGridDensity(num);
-                          setGalleryPage(0);
-                          setLayoutMode("auto");
-                          setPinnedParticipantId(null);
-                          setOpenDeviceMenu(null);
-                          showToast(`Mosaico ajustado para até ${num} vídeos`);
-                        }}
-                        className={`py-1.5 rounded-lg font-semibold cursor-pointer ${
-                          desktopGridDensity === num &&
-                          layoutMode !== "spotlight"
-                            ? "bg-emerald-500 text-slate-950"
-                            : "bg-[#080A0F] text-slate-300 hover:bg-white/10"
-                        }`}
-                      >
-                        {num} vídeos
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+      <CameraControl
+        isCameraOff={isCameraOff}
+        videoInputs={videoInputs}
+        selectedCamId={selectedCamId}
+        openDeviceMenu={openDeviceMenu}
+        setOpenDeviceMenu={setOpenDeviceMenu}
+        desktopGridDensity={desktopGridDensity}
+        setDesktopGridDensity={setDesktopGridDensity}
+        setGalleryPage={setGalleryPage}
+        layoutMode={layoutMode}
+        setLayoutMode={setLayoutMode}
+        setPinnedParticipantId={setPinnedParticipantId}
+        setShowReactionBar={setShowReactionBar}
+        setShowMoreMenu={setShowMoreMenu}
+        showToast={showToast}
+        refreshMediaDevices={refreshMediaDevices}
+        handleToggleCamera={handleToggleCamera}
+        handleSelectCameraDevice={handleSelectCameraDevice}
+      />
 
           {/* 3. Screen Share (Alt+S) */}
           <button
@@ -3779,115 +3268,22 @@ export function MeetingRoomView({
             <span className="hidden xl:inline">Mão</span>
           </button>
 
-          {/* 8. More Room Options */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setOpenDeviceMenu(null);
-                setShowReactionBar(false);
-                setShowMoreMenu((v) => !v);
-              }}
-              title="Mais opções da sala"
-              aria-label="Mais opções da sala"
-              className="w-11 h-11 rounded-2xl bg-white/[0.05] hover:bg-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
-
-            {showMoreMenu && (
-              <div className="absolute bottom-14 right-0 w-76 bg-[#151A23] ring-1 ring-white/15 rounded-2xl py-2 shadow-2xl z-40 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    void refreshCatalogDevices();
-                    setShowDeviceSelectorModal(true);
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <Settings className="w-4 h-4 text-teal-400" />
-                  <span>Microfone, Câmera e Alto-falante</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    setLowDataMode((v) => !v);
-                    showToast(
-                      !lowDataMode
-                        ? "Modo Otimizado para muitas pessoas ativado"
-                        : "Modo de vídeo HD restaurado"
-                    );
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <Zap className="w-4 h-4 text-teal-400" />
-                  <span>
-                    {lowDataMode
-                      ? "Desativar Economia de Dados"
-                      : "Modo Otimizado (Salas Cheias)"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    unlockAndNudgeRemoteAudio();
-                    showToast("Áudio da chamada sincronizado");
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <Volume2 className="w-4 h-4 text-teal-400" />
-                  <span>Sincronizar áudio da sala</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    handleCopyRoomLink();
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <Copy className="w-4 h-4 text-teal-300" />
-                  <span>Copiar link da reunião</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    setActiveDrawer("security");
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4 text-teal-400" />
-                  <span>Privacidade LGPD & Grade</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    setShowShortcutsModal(true);
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <Keyboard className="w-4 h-4 text-amber-300" />
-                  <span>Atalhos de Teclado e Acessibilidade</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    handleExportMarkdownMinutes();
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
-                >
-                  <FileText className="w-4 h-4 text-amber-300" />
-                  <span>Baixar ata da reunião (.MD)</span>
-                </button>
-              </div>
-            )}
-          </div>
+      <MoreOptionsMenu
+        refreshCatalogDevices={refreshCatalogDevices}
+        setOpenDeviceMenu={setOpenDeviceMenu}
+        setShowDeviceSelectorModal={setShowDeviceSelectorModal}
+        lowDataMode={lowDataMode}
+        setLowDataMode={setLowDataMode}
+        setShowShortcutsModal={setShowShortcutsModal}
+        setShowReactionBar={setShowReactionBar}
+        showMoreMenu={showMoreMenu}
+        setShowMoreMenu={setShowMoreMenu}
+        setActiveDrawer={setActiveDrawer}
+        showToast={showToast}
+        unlockAndNudgeRemoteAudio={unlockAndNudgeRemoteAudio}
+        handleExportMarkdownMinutes={handleExportMarkdownMinutes}
+        handleCopyRoomLink={handleCopyRoomLink}
+      />
 
           {/* 9. Distinct Ruby End-Call Button (Universal Right-End Anchor) */}
           <button
