@@ -26,11 +26,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Maximize2,
-  Pin,
   Disc,
-  Play,
   Square,
-  Download,
   FileText,
   Eye,
   EyeOff,
@@ -39,30 +36,24 @@ import {
   Share2,
   RefreshCw,
   Volume2,
-  VolumeX,
   Sliders,
   Zap,
   ShieldCheck,
   ZoomIn,
-  Trash2,
-  Paperclip,
   Settings,
 } from "lucide-react";
 import { formatShareableLink, generateSecurePeerId } from "@/domain/roomCode";
 import {
   UnlimitedRecordingSession,
   formatUnlimitedDuration,
-  formatRecordingBytes,
   releaseMediaStream,
 } from "@/domain/unlimitedRecorder";
 import {
   LiveUnlimitedMediaRecorder,
   StoredRecordingMeta,
   listRecordingsFromVault,
-  assembleRecordingBlobFromVault,
   triggerBlobDownload,
   createVirtualCameraStream,
-  getRecordingFileExtension,
 } from "@/services/recordingVault";
 import {
   RoomParticipant,
@@ -87,11 +78,15 @@ import {
   loadLgpdConsent,
   saveLgpdConsent,
   maskPersonalDataInText,
-  LGPD_ROPA_OPERATIONS,
 } from "@/domain/lgpdCompliance";
 import { ActiveRecordingPill, LiveHeaderClock } from "./RoomHeaderWidgets";
 import { RemoteAudioTrackPlayer, RemoteVideoSurface } from "./RemoteMedia";
 import { ParticipantTileCard } from "./ParticipantTileCard";
+import { PreJoinLobby } from "./PreJoinLobby";
+import { SecurityPanel } from "./SecurityPanel";
+import { PeoplePanel } from "./PeoplePanel";
+import { ChatPanel } from "./ChatPanel";
+import { ActivitiesPanel } from "./ActivitiesPanel";
 
 /** Opção de dispositivo listada pela própria sala (sem o campo `kind` do catálogo). */
 type LocalDeviceOption = { deviceId: string; label: string };
@@ -2181,276 +2176,58 @@ export function MeetingRoomView({
   // ============================================================================
   // SCREEN 1: PRE-JOIN LOBBY ("Pronto para participar?")
   // ============================================================================
+  const deviceSelectorModal = (
+    <DeviceSelectorModal
+      open={showDeviceSelectorModal}
+      onClose={() => setShowDeviceSelectorModal(false)}
+      microphones={catalogMics}
+      cameras={catalogCams}
+      speakers={catalogSpeakers}
+      selectedDevices={catalogSelectedDevices}
+      onChangeDevice={handleModalDeviceChange}
+      onRefreshDevices={refreshCatalogDevices}
+      isDark
+      isHC={highContrastMode}
+    />
+  );
+
   if (inPreJoinLobby) {
     return (
-      <div
-        className={`min-h-[100dvh] safe-top safe-bottom flex flex-col ${
-          highContrastMode
-            ? "bg-black text-white"
-            : "bg-[#0D1016] text-[#F1F5F9]"
-        }`}
-      >
-        {statusToast && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-[#151A23] ring-1 ring-teal-400/40 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-2xl">
-            {statusToast}
-          </div>
-        )}
-
-        <header className="h-16 px-4 sm:px-6 flex items-center justify-between border-b border-white/[0.08] shrink-0">
-          <button
-            type="button"
-            onClick={navigateBackHome}
-            className="flex items-center cursor-pointer"
-            aria-label="Voltar para o início do FREETING"
-          >
-            <img
-              src="/freeting-logo.svg"
-              alt="FREETING"
-              className="h-6 sm:h-7 w-auto select-none"
-            />
-          </button>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void refreshCatalogDevices();
-                setShowDeviceSelectorModal(true);
-              }}
-              aria-label="Configurar microfone, câmera e alto-falante"
-              className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 bg-white/[0.06] text-slate-200 ring-1 ring-white/10 hover:bg-white/10 cursor-pointer"
-            >
-              <Settings className="w-3.5 h-3.5 text-teal-400" />
-              <span className="hidden sm:inline">Dispositivos</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setHighContrastMode((v) => !v)}
-              aria-pressed={highContrastMode}
-              aria-label="Alternar modo de Alto Contraste"
-              className={`h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                highContrastMode
-                  ? "bg-yellow-400 text-black font-bold"
-                  : "bg-white/[0.06] text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
-              }`}
-            >
-              <Contrast className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Alto Contraste</span>
-            </button>
-            <span className="font-mono-tabular text-xs font-semibold text-teal-300 bg-teal-500/15 ring-1 ring-teal-400/30 px-3 py-1.5 rounded-xl">
-              {roomCode}
-            </span>
-          </div>
-        </header>
-
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center">
-          <div
-            className={`lg:col-span-7 rounded-[26px] p-3 ${
-              highContrastMode
-                ? "bg-black border-2 border-yellow-400"
-                : "bg-[#151A23] ring-1 ring-white/10 shadow-2xl"
-            }`}
-          >
-            <div className="bg-[#080A0F] rounded-[16px] aspect-[4/3] sm:aspect-video relative overflow-hidden flex items-center justify-center ring-1 ring-white/[0.08]">
-              {!isCameraOff ? (
-                <video
-                  ref={bindLobbyVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={`w-full h-full object-cover ${
-                    shouldMirrorLocalVideo ? "-scale-x-100" : ""
-                  }`}
-                />
-              ) : (
-                <div className="text-center space-y-3 px-4">
-                  <div className="w-18 h-18 sm:w-20 sm:h-20 rounded-3xl bg-teal-500/20 ring-1 ring-teal-400/35 text-teal-300 text-2xl font-bold flex items-center justify-center mx-auto">
-                    {(displayName.trim() || "P").charAt(0).toUpperCase()}
-                  </div>
-                  <p className="text-xs sm:text-sm text-slate-300 font-medium">
-                    A câmera está desligada
-                  </p>
-                </div>
-              )}
-
-              <div className="absolute top-3.5 left-3.5 bg-black/75 backdrop-blur-md ring-1 ring-white/15 rounded-xl px-3 py-1.5 flex items-center gap-2 text-[11px] text-white">
-                {isMuted ? (
-                  <>
-                    <MicOff className="w-3.5 h-3.5 text-rose-400" />
-                    <span className="text-rose-300 font-semibold">Mudo</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-3.5 h-3.5 text-teal-400" />
-                    <div className="w-16 h-1.5 bg-white/15 rounded-full overflow-hidden">
-                      <div
-                        style={{ width: `${Math.max(10, micInputLevel)}%` }}
-                        className="h-full bg-teal-400 transition-all duration-75"
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {!isCameraOff && !isVirtualCamera && (
-                <button
-                  type="button"
-                  onClick={handleFlipMobileCamera}
-                  title="Inverter câmera (Frontal / Traseira)"
-                  aria-label="Inverter câmera"
-                  className="absolute top-3.5 right-3.5 w-10 h-10 rounded-xl bg-black/75 hover:bg-black/90 ring-1 ring-white/15 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </button>
-              )}
-
-              <div className="absolute bottom-3.5 inset-x-3.5 flex items-center justify-center gap-2.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleToggleMic}
-                  aria-pressed={!isMuted}
-                  aria-label={isMuted ? "Ativar microfone" : "Desativar microfone"}
-                  className={`h-11 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-lg ${
-                    isMuted
-                      ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
-                      : "bg-[#0F766E] hover:bg-[#115E59] text-white"
-                  }`}
-                >
-                  {isMuted ? (
-                    <>
-                      <MicOff className="w-4 h-4" />
-                      <span>Microfone desativado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-4 h-4" />
-                      <span>Microfone ativo</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleToggleCamera}
-                  aria-pressed={!isCameraOff}
-                  aria-label={isCameraOff ? "Ativar câmera" : "Desativar câmera"}
-                  className={`h-11 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-lg ${
-                    isCameraOff
-                      ? "bg-slate-700 hover:bg-slate-600 text-white ring-1 ring-white/25"
-                      : "bg-[#0F766E] hover:bg-[#115E59] text-white"
-                  }`}
-                >
-                  {isCameraOff ? (
-                    <>
-                      <VideoOff className="w-4 h-4" />
-                      <span>Câmera desligada</span>
-                    </>
-                  ) : (
-                    <>
-                      <Video className="w-4 h-4" />
-                      <span>Câmera ativa</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              unlockAndNudgeRemoteAudio();
-              try {
-                const name = displayName.trim().slice(0, 60);
-                if (name) localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, name);
-                else localStorage.removeItem(DISPLAY_NAME_STORAGE_KEY);
-              } catch {
-                // armazenamento bloqueado (aba anônima): segue sem lembrar o nome
-              }
-              setInPreJoinLobby(false);
-            }}
-            className={`lg:col-span-5 rounded-[26px] p-6 sm:p-7 space-y-5 w-full ${
-              highContrastMode
-                ? "bg-black border-2 border-yellow-400"
-                : "bg-[#151A23] ring-1 ring-white/10 shadow-2xl"
-            }`}
-          >
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-bold text-white">
-                {isCreatorRole ? "Pronto para começar?" : "Pronto para participar?"}
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-400 mt-1.5">
-                Sala:{" "}
-                <code className="font-mono-tabular font-bold text-teal-300">
-                  {roomCode}
-                </code>
-              </p>
-            </div>
-
-            <div>
-              <label
-                htmlFor="prejoin-display-name"
-                className="block text-xs font-semibold text-slate-300 mb-1.5"
-              >
-                Qual é o seu nome?
-              </label>
-              <input
-                id="prejoin-display-name"
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder={
-                  isCreatorRole
-                    ? "Como os convidados vão te ver (opcional)"
-                    : "Digite seu nome para entrar"
-                }
-                maxLength={60}
-                autoComplete="name"
-                className="w-full bg-[#0D1016] ring-1 ring-white/15 focus:ring-2 focus:ring-teal-400 rounded-xl px-4 py-3 text-base text-white placeholder-slate-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-              <button
-                type="submit"
-                className={`h-12 px-6 rounded-xl text-sm font-bold transition cursor-pointer flex-1 ${
-                  highContrastMode
-                    ? "bg-yellow-400 text-black font-extrabold"
-                    : "bg-[#0F766E] hover:bg-[#115E59] text-white shadow-lg"
-                }`}
-              >
-                {isCreatorRole ? "Iniciar reunião" : "Participar agora"}
-              </button>
-              <button
-                type="button"
-                onClick={navigateBackHome}
-                className="h-12 px-5 rounded-xl bg-white/[0.06] hover:bg-white/10 ring-1 ring-white/10 text-sm font-semibold text-slate-200 transition cursor-pointer"
-              >
-                Voltar
-              </button>
-            </div>
-
-            <p className="text-[11px] text-slate-400 leading-relaxed flex items-start gap-2">
-              <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
-              <span>
-                Conexão P2P protegida com criptografia em trânsito (LGPD). Sem necessidade de cadastro ou conta.
-              </span>
-            </p>
-          </form>
-        </main>
-        <DeviceSelectorModal
-          open={showDeviceSelectorModal}
-          onClose={() => setShowDeviceSelectorModal(false)}
-          microphones={catalogMics}
-          cameras={catalogCams}
-          speakers={catalogSpeakers}
-          selectedDevices={catalogSelectedDevices}
-          onChangeDevice={handleModalDeviceChange}
-          onRefreshDevices={refreshCatalogDevices}
-          isDark
-          isHC={highContrastMode}
-        />
-      </div>
+      <PreJoinLobby
+        roomCode={roomCode}
+        isCreator={isCreatorRole}
+        displayName={displayName}
+        onDisplayNameChange={setDisplayName}
+        isMuted={isMuted}
+        isCameraOff={isCameraOff}
+        isVirtualCamera={isVirtualCamera}
+        micInputLevel={micInputLevel}
+        mirrorVideo={shouldMirrorLocalVideo}
+        highContrastMode={highContrastMode}
+        statusToast={statusToast}
+        bindVideoRef={bindLobbyVideoRef}
+        onToggleMic={handleToggleMic}
+        onToggleCamera={handleToggleCamera}
+        onFlipCamera={handleFlipMobileCamera}
+        onToggleHighContrast={() => setHighContrastMode((v) => !v)}
+        onOpenDevices={() => {
+          void refreshCatalogDevices();
+          setShowDeviceSelectorModal(true);
+        }}
+        onBack={navigateBackHome}
+        onSubmit={() => {
+          unlockAndNudgeRemoteAudio();
+          try {
+            const name = displayName.trim().slice(0, 60);
+            if (name) localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, name);
+            else localStorage.removeItem(DISPLAY_NAME_STORAGE_KEY);
+          } catch {
+            // armazenamento bloqueado (aba anônima): segue sem lembrar o nome
+          }
+          setInPreJoinLobby(false);
+        }}
+        deviceSelector={deviceSelectorModal}
+      />
     );
   }
 
@@ -3155,563 +2932,70 @@ export function MeetingRoomView({
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs min-h-0">
                 {activeDrawer === "people" && (
-                  <>
-                    <div className="flex flex-col gap-2">
-                      <button
-                        type="button"
-                        onClick={handleNativeShareRoomLink}
-                        className="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Share2 className="w-4 h-4" />
-                        Compartilhar link de convite
-                      </button>
-
-                      {isCreatorRole && participants.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={handleHostMuteAll}
-                          className="w-full h-9 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 ring-1 ring-rose-400/35 text-rose-300 font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <VolumeX className="w-4 h-4" />
-                          Silenciar microfone de todos
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="space-y-2 pt-2">
-                      {sortedParticipants.map((p) => {
-                        const isPinned =
-                          layoutMode === "spotlight" &&
-                          pinnedParticipantId === p.id;
-                        return (
-                          <div
-                            key={p.id}
-                            className="flex items-center justify-between p-3 rounded-xl bg-white/[0.04] ring-1 ring-white/[0.07] gap-2"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div
-                                style={{ backgroundColor: p.avatarColor }}
-                                className="w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold shrink-0"
-                              >
-                                {p.name.charAt(0).toUpperCase()}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="font-semibold text-white truncate flex items-center gap-1">
-                                  <span className="truncate">{p.name}</span>
-                                  {p.isHandRaised && <span>✋</span>}
-                                </div>
-                                <div className="text-[11px] text-slate-400">
-                                  {p.role === "HOST"
-                                    ? "Organizador"
-                                    : "Convidado"}
-                                  {p.isScreenSharing ? " · Apresentando" : ""}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePinParticipant(p.id)}
-                                title={
-                                  isPinned
-                                    ? "Remover destaque"
-                                    : "Fixar participante"
-                                }
-                                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
-                                  isPinned
-                                    ? "bg-amber-400 text-slate-950"
-                                    : "hover:bg-white/10 text-slate-300"
-                                }`}
-                              >
-                                <Pin className="w-3.5 h-3.5" />
-                              </button>
-
-                              {isCreatorRole && !p.isLocal && !p.isMuted && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleHostMuteSingle(p)}
-                                  title="Silenciar participante"
-                                  className="w-7 h-7 rounded-lg hover:bg-rose-500/20 text-rose-300 flex items-center justify-center cursor-pointer"
-                                >
-                                  <VolumeX className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-
-                              {p.isCameraOff ? (
-                                <VideoOff className="w-4 h-4 text-slate-500" />
-                              ) : (
-                                <Video className="w-4 h-4 text-emerald-400" />
-                              )}
-                              {p.isMuted ? (
-                                <MicOff className="w-4 h-4 text-rose-400" />
-                              ) : (
-                                <Mic className="w-4 h-4 text-emerald-400" />
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </>
+                  <PeoplePanel
+                    isCreatorRole={isCreatorRole}
+                    layoutMode={layoutMode}
+                    pinnedParticipantId={pinnedParticipantId}
+                    participants={participants}
+                    sortedParticipants={sortedParticipants}
+                    handleNativeShareRoomLink={handleNativeShareRoomLink}
+                    handleTogglePinParticipant={handleTogglePinParticipant}
+                    handleHostMuteAll={handleHostMuteAll}
+                    handleHostMuteSingle={handleHostMuteSingle}
+                  />
                 )}
 
                 {activeDrawer === "chat" && (
-                  <div className="flex flex-col h-full justify-between gap-3">
-                    <div className="space-y-2.5 overflow-y-auto pr-1 flex-1">
-                      {sharedFiles.length > 0 && (
-                        <div className="space-y-2 pb-2 border-b border-white/10">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
-                            Arquivos compartilhados P2P ({sharedFiles.length})
-                          </div>
-                          {sharedFiles.map((f) => (
-                            <div
-                              key={f.id}
-                              className="bg-white/[0.05] ring-1 ring-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-white truncate">
-                                  {f.fileName}
-                                </div>
-                                <div className="text-[10px] text-slate-400">
-                                  {f.senderName} ·{" "}
-                                  {(f.sizeBytes / 1024).toFixed(1)} KB ·{" "}
-                                  {f.timestamp}
-                                </div>
-                              </div>
-                              <a
-                                href={f.blobUrl}
-                                download={f.fileName}
-                                className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-bold inline-flex items-center gap-1 shrink-0"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>Baixar</span>
-                              </a>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {chatMessages.map((m) => (
-                        <div
-                          key={m.id}
-                          className="bg-white/[0.04] ring-1 ring-white/[0.07] rounded-xl p-3"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                            <span className="font-semibold text-emerald-300">
-                              {m.senderName}
-                            </span>
-                            <span className="font-mono-tabular">{m.timestamp}</span>
-                          </div>
-                          <p className="text-slate-100 leading-relaxed break-words">
-                            {m.text}
-                          </p>
-                        </div>
-                      ))}
-                      <div ref={chatEndRef} />
-                    </div>
-                    {fileUploadProgress !== null && (
-                      <div className="px-3 py-1.5 rounded-lg bg-teal-500/15 text-teal-300 text-[11px] flex items-center justify-between">
-                        <span>Enviando arquivo P2P...</span>
-                        <span className="font-mono-tabular font-bold">
-                          {fileUploadProgress}%
-                        </span>
-                      </div>
-                    )}
-                    <form
-                      onSubmit={handleSendChat}
-                      className="flex gap-2 pt-1 shrink-0 items-center"
-                    >
-                      <input
-                        ref={chatFileInputRef}
-                        type="file"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            void handleSelectFileP2P(file);
-                            e.target.value = "";
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => chatFileInputRef.current?.click()}
-                        title="Enviar arquivo direto P2P (até 25 MB)"
-                        aria-label="Anexar arquivo P2P"
-                        className="h-11 w-11 rounded-xl bg-white/[0.06] hover:bg-white/12 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
-                      >
-                        <Paperclip className="w-4 h-4" />
-                      </button>
-                      <input
-                        type="text"
-                        value={chatDraft}
-                        onChange={(e) => setChatDraft(e.target.value)}
-                        placeholder="Mensagem ou anexo P2P..."
-                        className="flex-1 bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                      />
-                      <button
-                        type="submit"
-                        className="h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shrink-0 cursor-pointer"
-                      >
-                        Enviar
-                      </button>
-                    </form>
-                  </div>
+                  <ChatPanel
+                    sharedFiles={sharedFiles}
+                    fileUploadProgress={fileUploadProgress}
+                    chatMessages={chatMessages}
+                    chatDraft={chatDraft}
+                    setChatDraft={setChatDraft}
+                    chatFileInputRef={chatFileInputRef}
+                    chatEndRef={chatEndRef}
+                    handleSendChat={handleSendChat}
+                    handleSelectFileP2P={handleSelectFileP2P}
+                  />
                 )}
 
                 {activeDrawer === "activities" && (
-                  <div className="space-y-3">
-                    <div className="bg-white/[0.04] ring-1 ring-white/10 rounded-xl p-3.5 space-y-2.5">
-                      <div className="font-semibold text-white flex items-center gap-1.5">
-                        <Disc className="w-4 h-4 text-rose-400" />
-                        Gravação Local Sem Limite
-                      </div>
-                      <p className="text-[11px] text-slate-300">
-                        Salva localmente no seu navegador sem teto de 60 minutos e com áudio mixado de todos os participantes.
-                      </p>
-                      {!recordingSession ? (
-                        <button
-                          type="button"
-                          onClick={handleStartUnlimitedRecording}
-                          className="w-full h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
-                        >
-                          ● Iniciar Gravação Local
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleStopAndDownloadRecording}
-                          className="w-full h-11 rounded-xl bg-rose-400 text-slate-950 font-bold cursor-pointer"
-                        >
-                          ■ Parar e Salvar no Cofre
-                        </button>
-                      )}
-                    </div>
-
-                    {previewVideoUrl && (
-                      <div className="bg-white/[0.04] ring-1 ring-white/10 rounded-xl p-3 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-white">
-                            Prévia da gravação
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewVideoUrl(null)}
-                            className="text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                        <video
-                          src={previewVideoUrl}
-                          controls
-                          playsInline
-                          className="w-full rounded-lg bg-black max-h-44"
-                        />
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleExportMarkdownMinutes}
-                      className="w-full h-11 px-4 rounded-xl bg-white/[0.06] hover:bg-white/12 ring-1 ring-white/10 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <FileText className="w-4 h-4 text-emerald-400" />
-                      Exportar Ata e Transcrição (.MD)
-                    </button>
-
-                    <div className="pt-2">
-                      <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] mb-2">
-                        Cofre Local ({savedRecordings.length})
-                      </div>
-                      {savedRecordings.map((rec) => {
-                        const ext = getRecordingFileExtension(rec.mimeType);
-                        return (
-                          <div
-                            key={rec.sessionId}
-                            className="bg-white/[0.04] ring-1 ring-white/[0.07] rounded-xl p-3 mb-2 flex items-center justify-between gap-2"
-                          >
-                            <div>
-                              <div className="font-mono-tabular font-semibold text-white">
-                                {rec.roomCode}
-                              </div>
-                              <div className="font-mono-tabular text-[10px] text-slate-400">
-                                {formatUnlimitedDuration(rec.durationSeconds)} ·{" "}
-                                {formatRecordingBytes(rec.totalBytes)}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                title="Reproduzir gravação"
-                                onClick={async () => {
-                                  const blob =
-                                    await assembleRecordingBlobFromVault(
-                                      rec.sessionId,
-                                      rec.mimeType
-                                    );
-                                  if (blob) {
-                                    const url = URL.createObjectURL(blob);
-                                    setPreviewVideoUrl(url);
-                                  }
-                                }}
-                                className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center cursor-pointer"
-                              >
-                                <Play className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Baixar gravação"
-                                onClick={async () => {
-                                  const blob =
-                                    await assembleRecordingBlobFromVault(
-                                      rec.sessionId,
-                                      rec.mimeType
-                                    );
-                                  if (blob) {
-                                    triggerBlobDownload(
-                                      blob,
-                                      `freeting-${rec.roomCode}-${rec.sessionId}.${ext}`
-                                    );
-                                  }
-                                }}
-                                className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center cursor-pointer"
-                              >
-                                <Download className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <ActivitiesPanel
+                    previewVideoUrl={previewVideoUrl}
+                    setPreviewVideoUrl={setPreviewVideoUrl}
+                    recordingSession={recordingSession}
+                    savedRecordings={savedRecordings}
+                    handleStartUnlimitedRecording={handleStartUnlimitedRecording}
+                    handleStopAndDownloadRecording={handleStopAndDownloadRecording}
+                    handleExportMarkdownMinutes={handleExportMarkdownMinutes}
+                  />
                 )}
 
                 {activeDrawer === "security" && (
-                  <div className="space-y-3">
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 space-y-2.5">
-                      <div className="font-semibold text-white flex items-center gap-1.5">
-                        <Zap className="w-4 h-4 text-emerald-400" />
-                        Desempenho & Densidade da Grade
-                      </div>
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="text-white font-medium">
-                            Modo Economia de Dados / Salas Cheias
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Prioriza voz e tela compartilhada pausando câmeras secundárias
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={lowDataMode}
-                          onChange={(e) => setLowDataMode(e.target.checked)}
-                          className="w-5 h-5 accent-emerald-500 shrink-0"
-                        />
-                      </label>
-
-                      <div className="pt-1 hidden md:block">
-                        <div className="text-[11px] text-slate-400 mb-1.5">
-                          Máximo de vídeos por página no desktop:
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {([4, 9, 16] as DesktopGridDensity[]).map((num) => (
-                            <button
-                              key={num}
-                              type="button"
-                              onClick={() => {
-                                setDesktopGridDensity(num);
-                                setGalleryPage(0);
-                                setLayoutMode("auto");
-                                setPinnedParticipantId(null);
-                              }}
-                              className={`py-1.5 rounded-lg font-semibold cursor-pointer ${
-                                desktopGridDensity === num &&
-                                layoutMode !== "spotlight"
-                                  ? "bg-emerald-500 text-slate-950"
-                                  : "bg-[#080A0F] text-slate-300 hover:bg-white/10"
-                              }`}
-                            >
-                              {num} vídeos
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {isCreatorRole && (
-                      <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 flex items-center justify-between gap-3">
-                        <div>
-                          <div className="font-medium text-white">
-                            Sala de Espera (aprovar entrada)
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Novos convidados aguardam sua permissão antes de entrar
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          aria-label="Sala de espera: aprovar entrada de cada participante"
-                          checked={isWaitingRoomEnabled}
-                          onChange={(e) => {
-                            const nextVal = e.target.checked;
-                            setIsWaitingRoomEnabled(nextVal);
-                            webrtcEngineRef.current?.setWaitingRoomEnabled(
-                              nextVal
-                            );
-                            showToast(
-                              nextVal
-                                ? "Sala de Espera ativada"
-                                : "Sala de Espera desativada"
-                            );
-                          }}
-                          className="w-5 h-5 accent-emerald-500 shrink-0"
-                        />
-                      </div>
-                    )}
-
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="font-medium text-white">
-                          Trancar entrada na sala
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Impede novas conexões P2P enquanto ativa
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        aria-label="Trancar entrada na sala"
-                        checked={isRoomLocked}
-                        onChange={(e) => {
-                          const nextLocked = e.target.checked;
-                          setIsRoomLocked(nextLocked);
-                          webrtcEngineRef.current?.setRoomLocked(nextLocked);
-                          showToast(
-                            nextLocked
-                              ? "Sala trancada pelo organizador"
-                              : "Sala destrancada"
-                          );
-                        }}
-                        className="w-5 h-5 accent-emerald-500 shrink-0"
-                      />
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 space-y-3">
-                      <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4" />
-                        Conformidade LGPD (Lei nº 13.709/2018)
-                      </div>
-
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="font-medium text-white">
-                            Mascaramento Automático DLP
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Ocultar CPF, CNPJ, cartão, e-mail e telefone no chat, legendas e atas
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={lgpdAutoMask}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setLgpdAutoMask(checked);
-                            saveLgpdConsent({ autoMaskPersonalData: checked });
-                            showToast(
-                              checked
-                                ? "Mascaramento automático LGPD ativado"
-                                : "Mascaramento automático LGPD desativado"
-                            );
-                          }}
-                          className="w-5 h-5 accent-emerald-500 shrink-0"
-                        />
-                      </label>
-
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="font-medium text-white">
-                            Escudo LGPD na Transmissão de Tela
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Oculta avisos de chat enquanto você apresenta
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={lgpdScreenPrivacy}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setLgpdScreenPrivacy(checked);
-                            saveLgpdConsent({
-                              screenSharePrivacyShield: checked,
-                            });
-                          }}
-                          className="w-5 h-5 accent-emerald-500 shrink-0"
-                        />
-                      </label>
-
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="font-medium text-white">
-                            Ocultar Meu IP Real (Relay TURN · Art. 46)
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Força roteamento via servidor TURN sem expor seu IP direto
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={lgpdIpRelay}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setLgpdIpRelay(checked);
-                            saveLgpdConsent({ ipRelayPrivacyMode: checked });
-                            showToast(
-                              checked
-                                ? "Modo de anonimização de IP (Relay TURN) ativado"
-                                : "Conexão P2P híbrida padrão restaurada"
-                            );
-                          }}
-                          className="w-5 h-5 accent-emerald-500 shrink-0"
-                        />
-                      </label>
-
-                      <button
-                        type="button"
-                        onClick={handleClearSessionTracesLgpd}
-                        className="w-full h-9 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 ring-1 ring-rose-400/35 text-rose-300 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Limpar dados efêmeros desta sessão (Art. 18)</span>
-                      </button>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 space-y-2">
-                      <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                        Registro de Tratamento (Art. 37 LGPD)
-                      </div>
-                      {LGPD_ROPA_OPERATIONS.map((op) => (
-                        <div
-                          key={op.id}
-                          className="bg-[#080A0F] rounded-lg p-2.5 space-y-0.5 ring-1 ring-white/[0.05]"
-                        >
-                          <div className="font-medium text-white">
-                            {op.feature}
-                          </div>
-                          <div className="text-[10px] text-emerald-300">
-                            {op.legalBasis}
-                          </div>
-                          <div className="text-[10px] text-slate-400">
-                            {op.protectionMeasure}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <SecurityPanel
+                    isCreatorRole={isCreatorRole}
+                    isWaitingRoomEnabled={isWaitingRoomEnabled}
+                    setIsWaitingRoomEnabled={setIsWaitingRoomEnabled}
+                    lowDataMode={lowDataMode}
+                    setLowDataMode={setLowDataMode}
+                    desktopGridDensity={desktopGridDensity}
+                    setDesktopGridDensity={setDesktopGridDensity}
+                    setGalleryPage={setGalleryPage}
+                    isRoomLocked={isRoomLocked}
+                    setIsRoomLocked={setIsRoomLocked}
+                    lgpdAutoMask={lgpdAutoMask}
+                    setLgpdAutoMask={setLgpdAutoMask}
+                    lgpdScreenPrivacy={lgpdScreenPrivacy}
+                    setLgpdScreenPrivacy={setLgpdScreenPrivacy}
+                    lgpdIpRelay={lgpdIpRelay}
+                    setLgpdIpRelay={setLgpdIpRelay}
+                    layoutMode={layoutMode}
+                    setLayoutMode={setLayoutMode}
+                    setPinnedParticipantId={setPinnedParticipantId}
+                    webrtcEngineRef={webrtcEngineRef}
+                    showToast={showToast}
+                    handleClearSessionTracesLgpd={handleClearSessionTracesLgpd}
+                  />
                 )}
               </div>
             </aside>
@@ -4801,18 +4085,7 @@ export function MeetingRoomView({
         />
       )}
 
-      <DeviceSelectorModal
-        open={showDeviceSelectorModal}
-        onClose={() => setShowDeviceSelectorModal(false)}
-        microphones={catalogMics}
-        cameras={catalogCams}
-        speakers={catalogSpeakers}
-        selectedDevices={catalogSelectedDevices}
-        onChangeDevice={handleModalDeviceChange}
-        onRefreshDevices={refreshCatalogDevices}
-        isDark
-        isHC={highContrastMode}
-      />
+      {deviceSelectorModal}
     </div>
   );
 }
