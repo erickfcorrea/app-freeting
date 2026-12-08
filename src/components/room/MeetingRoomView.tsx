@@ -36,14 +36,10 @@ import {
 } from "lucide-react";
 import { formatShareableLink, generateSecurePeerId } from "@/domain/roomCode";
 import {
-  UnlimitedRecordingSession,
   formatUnlimitedDuration,
   releaseMediaStream,
 } from "@/domain/unlimitedRecorder";
 import {
-  LiveUnlimitedMediaRecorder,
-  StoredRecordingMeta,
-  listRecordingsFromVault,
   triggerBlobDownload,
   createVirtualCameraStream,
 } from "@/services/recordingVault";
@@ -75,6 +71,8 @@ import { ActiveRecordingPill, LiveHeaderClock } from "./RoomHeaderWidgets";
 import { RemoteAudioTrackPlayer, RemoteVideoSurface } from "./RemoteMedia";
 import { ParticipantTileCard } from "./ParticipantTileCard";
 import { PreJoinLobby } from "./PreJoinLobby";
+import { useRoomRecording } from "@/hooks/useRoomRecording";
+import type { LiveUnlimitedMediaRecorder } from "@/services/recordingVault";
 import { MoreOptionsMenu } from "./MoreOptionsMenu";
 import { CameraControl } from "./CameraControl";
 import { MicControl } from "./MicControl";
@@ -324,11 +322,6 @@ export function MeetingRoomView({
   const [captions, setCaptions] = useState<RoomCaptionEntry[]>([]);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
 
-  const [recordingSession, setRecordingSession] =
-    useState<UnlimitedRecordingSession | null>(null);
-  const [savedRecordings, setSavedRecordings] = useState<StoredRecordingMeta[]>(
-    []
-  );
 
   const getElapsedCallSeconds = useCallback(() => {
     return Math.max(
@@ -662,10 +655,6 @@ export function MeetingRoomView({
     webrtcEngineRef.current?.refreshAllPeersQoS();
   }, [participants.length, isScreenSharing]);
 
-  const refreshVault = useCallback(async () => {
-    const list = await listRecordingsFromVault();
-    setSavedRecordings(list);
-  }, []);
 
   const participantsRef = useRef<RoomParticipant[]>(participants);
   participantsRef.current = participants;
@@ -686,9 +675,8 @@ export function MeetingRoomView({
     if (catalogSelectedDevices.audioOutputId) {
       setSelectedSpeakerId(catalogSelectedDevices.audioOutputId);
     }
-    refreshVault();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshVault]);
+  }, []);
 
   const muteLocalMicSilently = useCallback(
     (reasonToast?: string) => {
@@ -1467,114 +1455,46 @@ export function MeetingRoomView({
     }
   }, [isScreenSharing, startOrSwitchScreenShare, stopScreenShare]);
 
-  const handleStartUnlimitedRecording = useCallback(async () => {
-    try {
-      const recorder = new LiveUnlimitedMediaRecorder(roomCode, (updated) => {
-        setRecordingSession({ ...updated });
-      });
-      recorderRef.current = recorder;
+  // Gravação local: estado e ações ficam em useRoomRecording; a sala só cuida do aviso
+  // LGPD no chat e de abrir a gaveta de gravações ao terminar.
+  const handleRecordingStarted = useCallback(() => {
+    const lgpdNotice: RoomChatMessage = {
+      id: `lgpd_rec_${Date.now()}`,
+      senderId: "system",
+      senderName: "Aviso de Privacidade (LGPD)",
+      text: "A gravação desta reunião foi iniciada com transparência aos participantes (Art. 7º, I da LGPD).",
+      timestamp: getCurrentTimeLabel(),
+    };
+    setChatMessages((prev) => [...prev, lgpdNotice]);
+    webrtcEngineRef.current?.broadcast({ type: "CHAT_MESSAGE", message: lgpdNotice });
+  }, []);
 
-      const remotePresenter = participants.find(
-        (p) => !p.isLocal && p.isScreenSharing && p.stream
-      );
-      const primaryStream = isScreenSharing
-        ? screenStreamRef.current
-        : remotePresenter?.stream || localStreamRef.current;
-
-      await recorder.start({
-        primaryVideoStream: primaryStream,
-        audioStreams: [
-          localStreamRef.current,
-          screenStreamRef.current,
-          ...participants.map((p) => p.stream),
-        ],
-        roomCode,
-        participantNames: participants.map((p) => p.name),
-        getActiveCaption: () => {
-          const caps = captionsRef.current;
-          return caps.length > 0
-            ? `${caps[caps.length - 1].speakerName}: ${
-                caps[caps.length - 1].text
-              }`
-            : "";
-        },
-        getLiveMosaicSources: () => {
-          const currentPeers = participantsRef.current;
-          const remoteScreen = currentPeers.find(
-            (p) => !p.isLocal && p.isScreenSharing && p.stream
-          );
-          const activeScreen = isScreenSharingRef.current
-            ? screenStreamRef.current
-            : remoteScreen?.stream || null;
-
-          return {
-            screenStream: activeScreen,
-            tiles: currentPeers.map((p) => ({
-              id: p.id,
-              name: p.name,
-              stream: p.isLocal
-                ? p.isCameraOff
-                  ? null
-                  : localStreamRef.current
-                : p.isCameraOff
-                  ? null
-                  : p.stream || null,
-              isMuted: p.isMuted,
-              isSpeaking: p.isSpeaking,
-              avatarColor: p.avatarColor,
-            })),
-          };
-        },
-      });
-      saveLgpdConsent({ recordingConsentGranted: true });
-      const lgpdNotice: RoomChatMessage = {
-        id: `lgpd_rec_${Date.now()}`,
-        senderId: "system",
-        senderName: "Aviso de Privacidade (LGPD)",
-        text: "A gravação desta reunião foi iniciada com transparência aos participantes (Art. 7º, I da LGPD).",
-        timestamp: getCurrentTimeLabel(),
-      };
-      setChatMessages((prev) => [...prev, lgpdNotice]);
-      webrtcEngineRef.current?.broadcast({
-        type: "CHAT_MESSAGE",
-        message: lgpdNotice,
-      });
-      showToast("● Gravação iniciada");
-    } catch {
-      showToast("Erro ao iniciar gravação neste navegador.");
-    }
-  }, [roomCode, isScreenSharing, participants, captions, showToast]);
-
-  const handlePauseResumeRecording = useCallback(() => {
-    if (!recorderRef.current || !recordingSession) return;
-    if (recordingSession.state === "RECORDING") {
-      recorderRef.current.pause();
-      showToast("Gravação pausada");
-    } else if (recordingSession.state === "PAUSED") {
-      recorderRef.current.resume();
-      showToast("Gravação retomada");
-    }
-  }, [recordingSession, showToast]);
-
-  const handleStopAndDownloadRecording = useCallback(async () => {
-    if (!recorderRef.current) return;
-    const { blob } = await recorderRef.current.stopAndSave({
-      title: `Reunião FREETING (${roomCode})`,
-      transcriptSummary: captions
-        .map((c) => `${c.speakerName}: ${c.text}`)
-        .join(" | "),
-      autoDownload: true,
-    });
-    recorderRef.current = null;
-    setRecordingSession(null);
-    await refreshVault();
-    if (blob.size > 0) {
-      const url = URL.createObjectURL(blob);
-      setPreviewVideoUrl(url);
-    }
+  const handleRecordingFinished = useCallback((blob: Blob) => {
+    if (blob.size > 0) setPreviewVideoUrl(URL.createObjectURL(blob));
     setActiveDrawer("activities");
-    showToast("✓ Gravação concluída e salva!");
-  }, [roomCode, captions, showToast, refreshVault]);
+  }, []);
+
+  const {
+    recordingSession,
+    savedRecordings,
+    startRecording: handleStartUnlimitedRecording,
+    pauseResumeRecording: handlePauseResumeRecording,
+    stopAndDownloadRecording: handleStopAndDownloadRecording,
+  } = useRoomRecording({
+    recorderRef,
+    roomCode,
+    isScreenSharing,
+    participants,
+    captions,
+    showToast,
+    localStreamRef,
+    screenStreamRef,
+    participantsRef,
+    captionsRef,
+    isScreenSharingRef,
+    onStarted: handleRecordingStarted,
+    onFinished: handleRecordingFinished,
+  });
 
   const handleToggleCaptions = useCallback(() => {
     const next = !isCaptionsOn;
