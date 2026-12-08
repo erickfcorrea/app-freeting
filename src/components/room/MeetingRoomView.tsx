@@ -40,7 +40,6 @@ import {
   Square,
   Download,
   FileText,
-  Edit3,
   Eye,
   EyeOff,
   Keyboard,

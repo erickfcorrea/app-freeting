@@ -22,8 +22,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint (ESLint)
+        run: npm run lint
+
       - name: TypeScript check
         run: npm run typecheck
+
+      - name: Tests (node:test)
+        run: npm test
 
       - name: Next.js production build
         env:
