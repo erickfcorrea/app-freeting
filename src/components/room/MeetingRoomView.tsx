@@ -255,8 +255,6 @@ export function MeetingRoomView({
   // Overlays, Unread Counters & Drawers
   const [showReadyCard, setShowReadyCard] =
     useState<boolean>(initialIsCreator);
-  const [showPtToastCard, setShowPtToastCard] =
-    useState<boolean>(initialIsCreator);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showReactionBar, setShowReactionBar] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -753,7 +751,6 @@ export function MeetingRoomView({
         setIsCreatorRole(isHostNow);
         if (!isHostNow) {
           setShowReadyCard(false);
-          setShowPtToastCard(false);
         }
         setParticipants((prev) =>
           prev.map((p) => (p.isLocal ? { ...p, role: resolvedRole } : p))
@@ -782,7 +779,6 @@ export function MeetingRoomView({
               );
             }
             setShowReadyCard(false);
-            setShowPtToastCard(false);
             return [
               ...prev,
               {
@@ -1128,7 +1124,6 @@ export function MeetingRoomView({
       webrtcEngineRef.current?.broadcast({ type: "CAPTION", entry });
 
       if (typeof window !== "undefined") {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const SpeechRec =
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           (window as any).SpeechRecognition ||
