@@ -84,6 +84,8 @@ export function PreJoinLobby({
           className="flex items-center cursor-pointer"
           aria-label="Voltar para o início do FREETING"
         >
+          {/* SVG pequeno: next/image não otimiza SVG, então <img> é o adequado aqui. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/freeting-logo.svg"
             alt="FREETING"
