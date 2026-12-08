@@ -1,6 +1,8 @@
 "use client";
 
 import type { FormEvent, RefObject } from "react";
+import type { TransportMode } from "@/services/rtc/roomTypes";
+import { chatBudget, truncateToUtf8Bytes } from "./transportUi";
 import { Download, Paperclip } from "lucide-react";
 import type { RoomChatMessage, SharedRoomFile } from "@/services/webrtcRoomEngine";
 
@@ -14,6 +16,8 @@ export interface ChatPanelProps {
   chatEndRef: RefObject<HTMLDivElement | null>;
   handleSendChat: (e: FormEvent) => void;
   handleSelectFileP2P: (file: File) => void | Promise<void>;
+  /** Em SFU o chat é cifrado e limitado a ~1400 bytes. */
+  transportMode?: TransportMode;
 }
 
 /** Gaveta "Chat": mensagens e arquivos P2P da reunião. */
@@ -27,7 +31,9 @@ export function ChatPanel({
   chatEndRef,
   handleSendChat,
   handleSelectFileP2P,
+  transportMode = "p2p",
 }: ChatPanelProps) {
+  const budget = chatBudget(chatDraft, transportMode);
   return (
     <div className="flex flex-col h-full justify-between gap-3">
       <div className="space-y-2.5 overflow-y-auto pr-1 flex-1">
@@ -118,7 +124,14 @@ export function ChatPanel({
         <input
           type="text"
           value={chatDraft}
-          onChange={(e) => setChatDraft(e.target.value)}
+          onChange={(e) =>
+            setChatDraft(
+              budget.limit === null
+                ? e.target.value
+                : truncateToUtf8Bytes(e.target.value, budget.limit)
+            )
+          }
+          aria-describedby={budget.showCounter ? "chat-bytes-left" : undefined}
           placeholder="Mensagem ou anexo P2P..."
           className="flex-1 bg-[#080A0F] ring-1 ring-white/15 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
         />
@@ -129,6 +142,20 @@ export function ChatPanel({
           Enviar
         </button>
       </form>
+      {budget.showCounter && budget.remaining !== null && (
+        <p
+          id="chat-bytes-left"
+          role="status"
+          aria-live="polite"
+          className={`shrink-0 -mt-1 text-[11px] text-right font-mono-tabular ${
+            budget.remaining <= 0 ? "text-amber-300" : "text-slate-400"
+          }`}
+        >
+          {budget.remaining <= 0
+            ? "Limite da mensagem atingido"
+            : `${budget.remaining} bytes restantes`}
+        </p>
+      )}
     </div>
   );
 }

@@ -30,6 +30,11 @@ import {
   type IncomingFileAssembly,
 } from "./rtc/engineHelpers";
 export { pickAvatarColor } from "./rtc/engineHelpers";
+import { supportsE2ee } from "./rtc/e2ee/keyExchange";
+import type { E2eeOutgoing } from "./rtc/e2eeSession";
+import { SfuCoordinator } from "./rtc/sfuCoordinator";
+import { sdpHasMedia } from "./rtc/transportSwitch";
+export { resolveTransportSwitch } from "./rtc/transportSwitch";
 
 /**
  * Motor WebRTC P2P Nativo W3C (100% Próprio):
@@ -67,6 +72,9 @@ export class FreetingWebRtcRoomEngine {
   private dataChannels = new Map<string, RTCDataChannel>();
   private pendingIceByPeer = new Map<string, RTCIceCandidateInit[]>();
   private makingOfferForPeer = new Set<string>();
+  /** Peers whose connection carries only the DataChannel (on-demand file transfer in SFU mode). */
+  private dataOnlyPeers = new Set<string>();
+  private sfu: SfuCoordinator;
   private seenChatIds = new Set<string>();
   private incomingFiles = new Map<string, IncomingFileAssembly>();
   /** Segredo da sessão emitido pelo servidor no JOIN (anti-impersonação do peerId público). */
@@ -98,6 +106,88 @@ export class FreetingWebRtcRoomEngine {
     this.onRemoteStreamCallback = options.onRemoteStream;
     this.onRoleResolvedCallback = options.onRoleResolved;
     this.onFileReceivedCallback = options.onFileReceived;
+    this.sfu = new SfuCoordinator({
+      roomCode: this.roomCode,
+      localId: this.localId,
+      peerKey: () => this.peerKey,
+      iceServers: () => this.activeIceServers,
+      outboundStream: () => this.buildUnifiedOutboundStream(),
+      sendToHub: (signal) => this.sendSignalToServer(signal),
+      notice: (kind, fatal) =>
+        this.onSignalCallback(
+          fatal ? { type: "TRANSPORT_NOTICE", kind, fatal } : { type: "TRANSPORT_NOTICE", kind }
+        ),
+      state: (mode, e2ee) => this.onSignalCallback({ type: "TRANSPORT_STATE", mode, e2ee }),
+      remoteStream: (peerId, stream) => this.onRemoteStreamCallback(peerId, stream),
+      remotePeers: () =>
+        Array.from(this.knownRoster.values())
+          .filter((p) => p.id !== this.localId)
+          .map((p) => ({ id: p.id, isScreenSharing: Boolean(p.isScreenSharing) })),
+      visiblePeerIds: () => this.visiblePeerIds,
+      p2pMediaPeers: () =>
+        Array.from(this.peerConnections.entries())
+          .filter(([id, pc]) => !this.dataOnlyPeers.has(id) && pc.signalingState !== "closed")
+          .map(([id]) => id),
+      closeP2pMedia: (peerId) => {
+        if (!this.dataOnlyPeers.has(peerId)) this.closePeer(peerId);
+      },
+      rebuildP2p: () => this.rebuildP2pMesh(),
+      deliverChat: (message) => {
+        // Marca como visto só depois de decifrar (uma cópia cifrada não bloqueia a original).
+        if (this.seenChatIds.has(message.id)) return;
+        this.seenChatIds.add(message.id);
+        this.onSignalCallback({ type: "CHAT_MESSAGE", message });
+      },
+      deliverCaption: (entry) => this.onSignalCallback({ type: "CAPTION", entry }),
+      leave: () => {
+        if (!this.isDisconnecting) this.disconnect();
+      },
+    });
+  }
+
+  /** Modo de transporte atual da sala (P2P direto ou SFU com E2EE). */
+  public getTransportMode(): "p2p" | "sfu" {
+    return this.sfu.mode;
+  }
+
+  /** Fixar/destaque e economia de dados: escolhem a camada do SFU (sem efeito em P2P). */
+  public setLayerHints(hints: { pinnedPeerId?: string | null; dataSaver?: boolean }): void {
+    this.sfu.setLayerHints(hints);
+  }
+
+  private closePeer(peerId: string): void {
+    const dc = this.dataChannels.get(peerId);
+    if (dc) {
+      try {
+        dc.close();
+      } catch {
+        // ignore
+      }
+      this.dataChannels.delete(peerId);
+    }
+    const pc = this.peerConnections.get(peerId);
+    if (pc) {
+      try {
+        pc.close();
+      } catch {
+        // ignore
+      }
+      this.peerConnections.delete(peerId);
+    }
+    this.pendingIceByPeer.delete(peerId);
+    this.dataOnlyPeers.delete(peerId);
+  }
+
+  /** Volta do SFU: refaz a malha P2P com todos (o lado de id menor oferece). */
+  private rebuildP2pMesh(): void {
+    // Conexões só de dados (arquivo) também saem: cada peer precisa de uma conexão com mídia.
+    for (const peerId of Array.from(this.peerConnections.keys())) {
+      this.closePeer(peerId);
+    }
+    for (const peerId of this.knownRoster.keys()) {
+      if (peerId === this.localId) continue;
+      void this.ensurePeerConnection(peerId, this.isDeterministicOfferInitiator(peerId));
+    }
   }
 
   private ensureFallbackTracks(): void {
@@ -295,6 +385,10 @@ export class FreetingWebRtcRoomEngine {
       waitingRoomEnabled: false,
     });
 
+    // Sala em SFU (ou reentrada após queda do socket em SFU): decide antes de abrir P2P.
+    if (!this.sfu.onJoinAck(parsed.transportMode === "sfu" ? "sfu" : "p2p")) return;
+    if (this.isDisconnecting) return;
+
     if (Array.isArray(parsed.participants)) {
       for (const rawPeer of parsed.participants) {
         const wrapped = this.sanitizeIncomingSignal({
@@ -349,6 +443,8 @@ export class FreetingWebRtcRoomEngine {
             hostToken: getRoomHostToken(this.roomCode),
             peerKey: this.peerKey || undefined,
             participant: this.localParticipantMeta,
+            capabilities: { e2ee: supportsE2ee() },
+            transport: this.sfu.mode === "sfu" ? "sfu" : undefined,
           })
         );
       };
@@ -382,6 +478,8 @@ export class FreetingWebRtcRoomEngine {
             });
             return;
           }
+
+          if (this.sfu.handleHubMessage(parsed)) return;
 
           const sanitized = this.sanitizeIncomingSignal(parsed);
           if (sanitized) {
@@ -431,6 +529,8 @@ export class FreetingWebRtcRoomEngine {
           hostToken: getRoomHostToken(this.roomCode),
           peerKey: this.peerKey || undefined,
           participant: this.localParticipantMeta,
+          capabilities: { e2ee: supportsE2ee() },
+          transport: this.sfu.mode === "sfu" ? "sfu" : undefined,
         }),
       });
 
@@ -496,6 +596,9 @@ export class FreetingWebRtcRoomEngine {
                 });
                 continue;
               }
+              if (isPrototypeSafeObject(msg) && this.sfu.handleHubMessage(msg)) {
+                continue;
+              }
               const sanitized = this.sanitizeIncomingSignal(msg);
               if (sanitized) {
                 await this.handleIncomingSignal(sanitized);
@@ -528,7 +631,7 @@ export class FreetingWebRtcRoomEngine {
     }
   }
 
-  private sendSignalToServer(payload: RoomSignalPayload): void {
+  private sendSignalToServer(payload: RoomSignalPayload | E2eeOutgoing): void {
     if (
       this.signalingMode === "ws" &&
       this.signalingSocket &&
@@ -586,6 +689,21 @@ export class FreetingWebRtcRoomEngine {
       dc.onclose = () => {
         if (this.dataChannels.get(remotePeerId) === dc) {
           this.dataChannels.delete(remotePeerId);
+          // Conexão sob demanda (arquivo em SFU): acabou o canal, acaba a conexão.
+          if (this.dataOnlyPeers.has(remotePeerId) && this.peerConnections.get(remotePeerId) === pc) {
+            this.closePeer(remotePeerId);
+            // Sala em P2P: esse peer precisa da conexão com mídia de volta.
+            if (
+              !this.isDisconnecting &&
+              this.sfu.needsMediaAfterDataOnly() &&
+              this.knownRoster.has(remotePeerId)
+            ) {
+              void this.ensurePeerConnection(
+                remotePeerId,
+                this.isDeterministicOfferInitiator(remotePeerId)
+              );
+            }
+          }
         }
       };
 
@@ -755,6 +873,9 @@ export class FreetingWebRtcRoomEngine {
       };
     }
 
+    // Em SFU não há malha P2P: abre uma conexão só de dados com cada destinatário e fecha ao terminar.
+    const onDemandPeers =
+      this.sfu.mode === "sfu" ? await this.openOnDemandFileChannels() : [];
     const openChannels = Array.from(this.dataChannels.values()).filter(
       (dc) => dc.readyState === "open"
     );
@@ -823,6 +944,8 @@ export class FreetingWebRtcRoomEngine {
       }
     }
 
+    if (onDemandPeers.length > 0) void this.closeOnDemandFileChannels(onDemandPeers);
+
     const localShared: SharedRoomFile = {
       id: fileId,
       senderId: this.localId,
@@ -837,6 +960,54 @@ export class FreetingWebRtcRoomEngine {
     return { ok: true, sharedFile: localShared };
   }
 
+  /** SFU: DataChannel P2P sob demanda com cada peer que ainda não tem um canal aberto. */
+  private async openOnDemandFileChannels(): Promise<string[]> {
+    const peers = Array.from(this.knownRoster.keys()).filter(
+      (id) => id !== this.localId && this.dataChannels.get(id)?.readyState !== "open"
+    );
+    const opened = await Promise.all(
+      peers.map(async (peerId) => {
+        this.closePeer(peerId); // conexão P2P antiga (já sem mídia) não serve
+        await this.ensurePeerConnection(peerId, true, true);
+        const dc = this.dataChannels.get(peerId);
+        if (!dc) return null;
+        const ok = await new Promise<boolean>((resolve) => {
+          if (dc.readyState === "open") return resolve(true);
+          const timer = setTimeout(() => resolve(false), 15_000);
+          dc.addEventListener("open", () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+          dc.addEventListener("close", () => {
+            clearTimeout(timer);
+            resolve(false);
+          });
+        });
+        if (!ok) {
+          this.closePeer(peerId);
+          return null;
+        }
+        return peerId;
+      })
+    );
+    return opened.filter((id): id is string => id !== null);
+  }
+
+  /** Fecha as conexões sob demanda depois que o buffer do canal esvaziar. */
+  private async closeOnDemandFileChannels(peerIds: string[]): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    for (const peerId of peerIds) {
+      const dc = this.dataChannels.get(peerId);
+      while (dc && dc.readyState === "open" && dc.bufferedAmount > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    for (const peerId of peerIds) {
+      if (this.dataOnlyPeers.has(peerId)) this.closePeer(peerId);
+    }
+  }
+
   private async registerRemoteParticipantAndNegotiate(
     participant: Omit<RoomParticipant, "stream" | "isLocal">
   ): Promise<void> {
@@ -848,6 +1019,10 @@ export class FreetingWebRtcRoomEngine {
       isReply: true,
     });
 
+    if (this.sfu.mode === "sfu") {
+      this.sfu.refreshLayers();
+      return;
+    }
     await this.ensurePeerConnection(
       participant.id,
       this.isDeterministicOfferInitiator(participant.id)
@@ -856,7 +1031,8 @@ export class FreetingWebRtcRoomEngine {
 
   private async ensurePeerConnection(
     remotePeerId: string,
-    shouldCreateOffer: boolean
+    shouldCreateOffer: boolean,
+    dataOnly = false
   ): Promise<RTCPeerConnection | null> {
     if (typeof window === "undefined" || !("RTCPeerConnection" in window)) {
       return null;
@@ -864,9 +1040,13 @@ export class FreetingWebRtcRoomEngine {
 
     const existing = this.peerConnections.get(remotePeerId);
     if (existing && existing.signalingState !== "closed") {
-      this.syncTracksOnPeerConnection(existing, remotePeerId);
+      if (!this.dataOnlyPeers.has(remotePeerId)) {
+        this.syncTracksOnPeerConnection(existing, remotePeerId);
+      }
       return existing;
     }
+    if (dataOnly) this.dataOnlyPeers.add(remotePeerId);
+    else this.dataOnlyPeers.delete(remotePeerId);
 
     const pc = new RTCPeerConnection({
       iceServers: this.activeIceServers,
@@ -878,7 +1058,7 @@ export class FreetingWebRtcRoomEngine {
     this.peerConnections.set(remotePeerId, pc);
     this.setupPeerDataChannel(remotePeerId, pc);
 
-    const outbound = this.buildUnifiedOutboundStream();
+    const outbound = dataOnly ? new MediaStream() : this.buildUnifiedOutboundStream();
     const audioTrack = outbound.getAudioTracks()[0] || null;
     const videoTrack = outbound.getVideoTracks()[0] || null;
 
@@ -910,7 +1090,7 @@ export class FreetingWebRtcRoomEngine {
       }
     }
 
-    this.applyAdaptivePeerQoS(pc, remotePeerId);
+    if (!dataOnly) this.applyAdaptivePeerQoS(pc, remotePeerId);
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate && !this.isDisconnecting) {
@@ -946,7 +1126,10 @@ export class FreetingWebRtcRoomEngine {
     };
 
     pc.ontrack = (ev) => {
-      if (this.isDisconnecting) return;
+      if (this.isDisconnecting || dataOnly) return;
+      // Em SFU, a mídia do SFU já substituiu a deste peer: não volta para a P2P que vai fechar.
+      if (this.sfu.hasSfuStream(remotePeerId)) return;
+      this.sfu.onP2pMedia(remotePeerId);
       if (ev.streams && ev.streams[0]) {
         this.onRemoteStreamCallback(remotePeerId, ev.streams[0]);
       } else {
@@ -997,7 +1180,13 @@ export class FreetingWebRtcRoomEngine {
     fromId: string,
     description: RTCSessionDescriptionInit
   ): Promise<void> {
-    const pc = await this.ensurePeerConnection(fromId, false);
+    // Oferta sem áudio/vídeo = conexão sob demanda só para arquivo (modo SFU).
+    // Uma conexão de mídia antiga com esse peer não serve mais: troca pela nova.
+    const dataOnly = description.type === "offer" && !sdpHasMedia(description.sdp || "");
+    if (dataOnly && this.peerConnections.has(fromId) && !this.dataOnlyPeers.has(fromId)) {
+      this.closePeer(fromId);
+    }
+    const pc = await this.ensurePeerConnection(fromId, false, dataOnly);
     if (!pc) return;
 
     const isPolite = this.localId > fromId;
@@ -1028,7 +1217,7 @@ export class FreetingWebRtcRoomEngine {
       }
 
       if (description.type === "offer") {
-        this.syncTracksOnPeerConnection(pc, fromId);
+        if (!this.dataOnlyPeers.has(fromId)) this.syncTracksOnPeerConnection(pc, fromId);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         if (pc.localDescription) {
@@ -1139,6 +1328,7 @@ export class FreetingWebRtcRoomEngine {
   public setVisiblePeerIds(peerIds: string[] | null): void {
     this.visiblePeerIds = peerIds ? new Set(peerIds) : null;
     this.refreshAllPeersQoS();
+    this.sfu.refreshLayers();
   }
 
   private applyAdaptivePeerQoS(
@@ -1245,6 +1435,14 @@ export class FreetingWebRtcRoomEngine {
             params.encodings[0].maxBitrate = maxVideoBitrate;
             params.encodings[0].maxFramerate = maxVideoFramerate;
             params.encodings[0].scaleResolutionDownBy = scaleDown;
+          }
+        }
+        if (kind === "video" && this.sfu.quotaCapped) {
+          // Volta do SFU por cota: vídeo de saída no equivalente à camada "q".
+          params.encodings[0].maxBitrate = 150_000;
+          params.encodings[0].scaleResolutionDownBy = 4;
+          for (let i = 1; i < params.encodings.length; i++) {
+            params.encodings[i].active = false;
           }
         }
         sender.setParameters(params).catch(() => {});
@@ -1476,7 +1674,16 @@ export class FreetingWebRtcRoomEngine {
   private async handleIncomingSignal(data: RoomSignalPayload): Promise<void> {
     if (data.type === "CHAT_MESSAGE") {
       if (this.seenChatIds.has(data.message.id)) return;
+      if (this.sfu.isSealedChat(data.message)) {
+        this.sfu.receiveSealedChat(data.message);
+        return;
+      }
       this.seenChatIds.add(data.message.id);
+    }
+
+    if (data.type === "CAPTION" && this.sfu.isSealedCaption(data.entry)) {
+      this.sfu.receiveSealedCaption(data.entry);
+      return;
     }
 
     if (data.type === "PEER_ANNOUNCE") {
@@ -1549,6 +1756,9 @@ export class FreetingWebRtcRoomEngine {
           ...existing,
           ...data.patch,
         });
+        if (typeof data.patch.isScreenSharing === "boolean") {
+          this.sfu.refreshLayers();
+        }
       }
     } else if (data.type === "ROOM_LOCK_STATE") {
       this.roomLocked = data.locked;
@@ -1556,25 +1766,8 @@ export class FreetingWebRtcRoomEngine {
       this.waitingRoomEnabled = data.enabled;
     } else if (data.type === "PEER_LEAVE") {
       this.knownRoster.delete(data.participantId);
-      const dc = this.dataChannels.get(data.participantId);
-      if (dc) {
-        try {
-          dc.close();
-        } catch {
-          // ignore
-        }
-        this.dataChannels.delete(data.participantId);
-      }
-      const pc = this.peerConnections.get(data.participantId);
-      if (pc) {
-        try {
-          pc.close();
-        } catch {
-          // ignore
-        }
-        this.peerConnections.delete(data.participantId);
-      }
-      this.pendingIceByPeer.delete(data.participantId);
+      this.closePeer(data.participantId);
+      this.sfu.onPeerLeft(data.participantId);
     }
 
     this.onSignalCallback(data);
@@ -1638,6 +1831,7 @@ export class FreetingWebRtcRoomEngine {
     }
 
     this.peerConnections.forEach((pc, remotePeerId) => {
+      if (this.dataOnlyPeers.has(remotePeerId)) return;
       const needsRenegotiation = this.syncTracksOnPeerConnection(
         pc,
         remotePeerId
@@ -1646,6 +1840,7 @@ export class FreetingWebRtcRoomEngine {
         void this.negotiateOfferWithPeer(remotePeerId, pc);
       }
     });
+    this.sfu.onLocalStreamChanged();
 
     const hasRealAudio = !!stream
       ?.getAudioTracks()
@@ -1689,11 +1884,22 @@ export class FreetingWebRtcRoomEngine {
     }
 
     this.broadcastLocalChannel(payload);
+    if (payload.type === "CHAT_MESSAGE" && this.sfu.mode === "sfu") {
+      // Em SFU o chat passa pelo hub cifrado com a chave da sala (nunca em claro).
+      this.sfu.sendChat(payload.message);
+      return;
+    }
+    if (payload.type === "CAPTION" && this.sfu.mode === "sfu") {
+      // Legendas (fala transcrita) também só saem cifradas em SFU.
+      this.sfu.sendCaption(payload.entry);
+      return;
+    }
     this.sendSignalToServer(payload);
   }
 
   public disconnect(): void {
     this.isDisconnecting = true;
+    this.sfu.dispose();
     this.stopHttpPolling();
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
@@ -1743,6 +1949,7 @@ export class FreetingWebRtcRoomEngine {
     });
     this.peerConnections.clear();
     this.pendingIceByPeer.clear();
+    this.dataOnlyPeers.clear();
 
     if (this.channel) {
       try {
