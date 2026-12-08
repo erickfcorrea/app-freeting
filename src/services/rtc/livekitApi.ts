@@ -57,11 +57,14 @@ export async function fetchLivekitToken(auth: LivekitAuth): Promise<{ url: strin
   return { url: data.url, token: data.token };
 }
 
-/** Tells the api LiveKit refused this room; the hub answers with TRANSPORT_MODE p2p/unavailable. Never throws. */
-export async function reportLivekitUnavailable(auth: LivekitAuth): Promise<void> {
+/**
+ * Tells the api LiveKit refused this room; the hub answers with TRANSPORT_MODE
+ * p2p/unavailable. Resolves true on 2xx, false otherwise. Never throws.
+ */
+export async function reportLivekitUnavailable(auth: LivekitAuth): Promise<boolean> {
   try {
-    await post("/api/livekit/unavailable", auth);
+    return (await post("/api/livekit/unavailable", auth)).ok;
   } catch {
-    // the hub decides; nothing else to do here
+    return false;
   }
 }

@@ -4,6 +4,8 @@ import {
   KeyTap,
   SfuCoordinator,
   SFU_RETRY_MS,
+  UNAVAILABLE_HUB_DEADLINE_MS,
+  UNAVAILABLE_REPORT_RETRY_MS,
   type SfuDeps,
   type SfuHost,
 } from "../src/services/rtc/sfuCoordinator";
@@ -71,7 +73,12 @@ function fakeTransport(
   };
 }
 
-function deps(log: Log, createTransport: SfuDeps["createTransport"], onTap?: (t: KeyTap) => void): SfuDeps {
+function deps(
+  log: Log,
+  createTransport: SfuDeps["createTransport"],
+  onTap?: (t: KeyTap) => void,
+  reportOk = true
+): SfuDeps {
   return {
     supportsE2ee: () => true,
     createTransport,
@@ -81,6 +88,7 @@ function deps(log: Log, createTransport: SfuDeps["createTransport"], onTap?: (t:
     },
     reportUnavailable: async () => {
       log.reports = (log.reports ?? 0) + 1;
+      return reportOk;
     },
   };
 }
@@ -409,4 +417,50 @@ test("SFU_TRACKS / ROOM_ENDED are no longer handled", () => {
   const c = new SfuCoordinator(fakeHost(log, { peers: [], p2pLive: [] }), failingDeps(log));
   assert.equal(c.handleHubMessage({ type: "ROOM_ENDED", reason: "quota" }), false);
   assert.equal(c.handleHubMessage({ type: "SFU_TRACKS", peerId: "p", sessionId: "s", tracks: [] }), false);
+});
+
+const unavailableStart = async () => {
+  throw new LivekitStartError("unavailable", "livekit connect");
+};
+
+test("/unavailable fails twice and the hub never moves the room: retry after 2 s, fatal leave at 10 s", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const log = newLog();
+  const c = new SfuCoordinator(
+    fakeHost(log, { peers: ["peer_b"], p2pLive: ["peer_b"] }),
+    deps(log, fakeTransport(log, unavailableStart), undefined, false)
+  );
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "sfu" });
+  await flush();
+  await flush();
+  assert.equal(log.reports, 1);
+  t.mock.timers.tick(UNAVAILABLE_REPORT_RETRY_MS);
+  await flush();
+  assert.equal(log.reports, 2);
+  t.mock.timers.tick(UNAVAILABLE_HUB_DEADLINE_MS - UNAVAILABLE_REPORT_RETRY_MS - 1);
+  await flush();
+  assert.equal(log.leaves, 0);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(log.reports, 2);
+  assert.deepEqual(log.notices, [{ kind: "sfu-unavailable", fatal: true }]);
+  assert.equal(log.leaves, 1);
+});
+
+test("hub moves the room to P2P within 10 s: no retry, no fatal leave", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const log = newLog();
+  const c = new SfuCoordinator(
+    fakeHost(log, { peers: ["peer_b"], p2pLive: ["peer_b"] }),
+    deps(log, fakeTransport(log, unavailableStart), undefined, false)
+  );
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "sfu" });
+  await flush();
+  await flush();
+  c.handleHubMessage({ type: "TRANSPORT_MODE", mode: "p2p", reason: "unavailable" });
+  t.mock.timers.tick(UNAVAILABLE_HUB_DEADLINE_MS * 2);
+  await flush();
+  assert.equal(log.reports, 1);
+  assert.equal(log.leaves, 0);
+  assert.deepEqual(log.notices, [{ kind: "livekit-unavailable" }]);
 });

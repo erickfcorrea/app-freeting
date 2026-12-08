@@ -20,7 +20,7 @@ export interface LargeRoomTransport extends KeySink {
 export type LivekitTransportOptions = LivekitAuth & {
   onRemoteStream: (peerId: string, stream: MediaStream) => void;
   onRemoteGone: (peerId: string) => void;
-  /** LiveKit dropped us after a successful start (refusal, quota cut, outage). */
+  /** LiveKit dropped us after a successful start (refused, out of the free plan, outage). */
   onDropped: () => void;
 };
 

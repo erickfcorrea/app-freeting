@@ -33,6 +33,71 @@ export function videoQualityFor(layer: Layer): VideoQuality {
   return VideoQuality.LOW;
 }
 
+/** The part of a remote video publication the layer logic touches. */
+export type VideoPubLike = { setSubscribed(on: boolean): void; setVideoQuality(q: VideoQuality): void };
+
+/** Layer for a peer `setLayers` has not named yet: cheap until the coordinator decides. */
+export const DEFAULT_LAYER: Layer = "low";
+
+/**
+ * Remote streams by peer and the last layer map. Pure bookkeeping (tested without
+ * LiveKit): the transport feeds it room events.
+ * - A video publication gets the stored layer when it is published or subscribed,
+ *   so tracks arriving after `setLayers` still follow it.
+ * - A peer is "gone" only when it disconnects or unpublishes everything; our own
+ *   `setSubscribed(false)` (off-page tile) only removes its video from the stream.
+ */
+export class RemoteMedia {
+  private layers = new Map<string, Layer | null>();
+  private readonly tracks = new Map<string, Map<string, MediaStreamTrack>>();
+
+  constructor(
+    private readonly onStream: (peerId: string, stream: MediaStream) => void,
+    private readonly onGone: (peerId: string) => void
+  ) {}
+
+  applyLayer(peerId: string, pub: VideoPubLike): void {
+    const layer = this.layers.has(peerId) ? this.layers.get(peerId)! : DEFAULT_LAYER;
+    if (layer === null) {
+      pub.setSubscribed(false);
+      return;
+    }
+    pub.setSubscribed(true);
+    pub.setVideoQuality(videoQualityFor(layer));
+  }
+
+  setLayers(layers: Map<string, Layer | null>, videoPubs: Iterable<[peerId: string, pub: VideoPubLike]>): void {
+    this.layers = new Map(layers);
+    for (const [peerId, pub] of videoPubs) this.applyLayer(peerId, pub);
+  }
+
+  subscribed(peerId: string, trackId: string, track: MediaStreamTrack): void {
+    const t = this.tracks.get(peerId) ?? new Map<string, MediaStreamTrack>();
+    t.set(trackId, track);
+    this.tracks.set(peerId, t);
+    this.onStream(peerId, new MediaStream([...t.values()]));
+  }
+
+  unsubscribed(peerId: string, trackId: string): void {
+    const t = this.tracks.get(peerId);
+    if (!t || !t.delete(trackId)) return;
+    if (t.size > 0) this.onStream(peerId, new MediaStream([...t.values()]));
+  }
+
+  /** The peer unpublished a track; gone when it publishes nothing any more. */
+  unpublished(peerId: string, remainingPublications: number): void {
+    if (remainingPublications === 0) this.gone(peerId);
+  }
+
+  gone(peerId: string): void {
+    if (this.tracks.delete(peerId)) this.onGone(peerId);
+  }
+
+  clear(): void {
+    this.tracks.clear();
+  }
+}
+
 export const KEY_RING_SIZE = 16;
 /** How long `start` waits for the room key before giving up (E2EE failure, not unavailability). */
 export const FIRST_KEY_TIMEOUT_MS = 20_000;
@@ -86,11 +151,12 @@ export class LivekitTransport implements LargeRoomTransport {
     audio: null,
     video: null,
   };
-  private readonly remote = new Map<string, Map<string, MediaStreamTrack>>();
+  private readonly remote: RemoteMedia;
   private localChain: Promise<void> = Promise.resolve();
 
   constructor(o: LivekitTransportOptions) {
     this.o = o;
+    this.remote = new RemoteMedia(o.onRemoteStream, o.onRemoteGone);
   }
 
   setReceiveKey(keyId: number, _key: CryptoKey, raw: ArrayBuffer): void {
@@ -160,37 +226,29 @@ export class LivekitTransport implements LargeRoomTransport {
   }
 
   private wire(room: Room): void {
+    const trackId = (track: RemoteTrack) => track.sid ?? track.mediaStreamTrack.id;
     room
-      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, p: RemoteParticipant) => {
+      .on(RoomEvent.TrackPublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+        if (pub.kind === Track.Kind.Video) this.remote.applyLayer(p.identity, pub);
+      })
+      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
         if (track.kind !== Track.Kind.Audio && track.kind !== Track.Kind.Video) return;
-        const tracks = this.remote.get(p.identity) ?? new Map<string, MediaStreamTrack>();
-        tracks.set(track.sid ?? track.mediaStreamTrack.id, track.mediaStreamTrack);
-        this.remote.set(p.identity, tracks);
-        this.emitRemote(p.identity);
+        this.remote.subscribed(p.identity, trackId(track), track.mediaStreamTrack);
+        if (track.kind === Track.Kind.Video) this.remote.applyLayer(p.identity, pub);
       })
       .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, p: RemoteParticipant) => {
-        const tracks = this.remote.get(p.identity);
-        if (!tracks) return;
-        tracks.delete(track.sid ?? track.mediaStreamTrack.id);
-        this.emitRemote(p.identity);
+        this.remote.unsubscribed(p.identity, trackId(track));
       })
-      .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
-        if (this.remote.delete(p.identity)) this.o.onRemoteGone(p.identity);
+      .on(RoomEvent.TrackUnpublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+        // Whether the map still holds `pub` at this point is an SDK detail: never count it.
+        const remaining = [...p.trackPublications.keys()].filter((sid) => sid !== pub.trackSid).length;
+        this.remote.unpublished(p.identity, remaining);
       })
+      .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => this.remote.gone(p.identity))
       .on(RoomEvent.Disconnected, () => {
         if (this.stopped || !this.started) return;
         this.o.onDropped();
       });
-  }
-
-  private emitRemote(peerId: string): void {
-    const tracks = this.remote.get(peerId);
-    if (!tracks || tracks.size === 0) {
-      this.remote.delete(peerId);
-      this.o.onRemoteGone(peerId);
-      return;
-    }
-    this.o.onRemoteStream(peerId, new MediaStream([...tracks.values()]));
   }
 
   replaceLocal(local: MediaStream): Promise<void> {
@@ -227,20 +285,11 @@ export class LivekitTransport implements LargeRoomTransport {
   }
 
   setLayers(layers: Map<string, Layer | null>): void {
-    const room = this.room;
-    if (!room) return;
-    for (const p of room.remoteParticipants.values()) {
-      if (!layers.has(p.identity)) continue;
-      const layer = layers.get(p.identity) ?? null;
-      for (const pub of p.videoTrackPublications.values()) {
-        if (layer === null) {
-          pub.setSubscribed(false);
-          continue;
-        }
-        pub.setSubscribed(true);
-        pub.setVideoQuality(videoQualityFor(layer));
-      }
+    const pubs: [string, RemoteTrackPublication][] = [];
+    for (const p of this.room?.remoteParticipants.values() ?? []) {
+      for (const pub of p.videoTrackPublications.values()) pubs.push([p.identity, pub]);
     }
+    this.remote.setLayers(layers, pubs);
   }
 
   async stop(): Promise<void> {

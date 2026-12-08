@@ -34,6 +34,10 @@ import {
 export const MAKE_BEFORE_BREAK_MS = 8000;
 /** Delay before the single retry of a failed large-room start while the room is on it. */
 export const SFU_RETRY_MS = 3000;
+/** A failed /api/livekit/unavailable report is sent once more after this delay. */
+export const UNAVAILABLE_REPORT_RETRY_MS = 2000;
+/** After the first report, the hub must move the room to P2P within this time or the call ends. */
+export const UNAVAILABLE_HUB_DEADLINE_MS = 10_000;
 const MAX_PENDING_CHATS = 50;
 const PENDING_CHAT_TTL_MS = 30_000;
 
@@ -74,7 +78,8 @@ export type SfuDeps = {
   supportsE2ee: () => boolean;
   createTransport: (o: LivekitTransportOptions) => LargeRoomTransport;
   createE2ee: (o: { roomCode: string; selfId: string; sink: KeySink }) => E2eePiece;
-  reportUnavailable: (auth: LivekitAuth) => Promise<void>;
+  /** Resolves true when the api accepted the report. */
+  reportUnavailable: (auth: LivekitAuth) => Promise<boolean>;
 };
 
 const browserDeps: SfuDeps = {
@@ -144,6 +149,9 @@ export class SfuCoordinator {
   private e2ee: E2eePiece | null = null;
   private transport: LargeRoomTransport | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Report retry + hub deadline after LiveKit was unavailable (cleared by any switch). */
+  private reportTimer: ReturnType<typeof setTimeout> | null = null;
+  private hubDeadline: ReturnType<typeof setTimeout> | null = null;
   private keys: KeyTap | null = null;
   /** Receive keys of the last SFU stint: a sealed message can still arrive after the return to P2P. */
   private retiredRecv = new Map<number, CryptoKey>();
@@ -274,6 +282,7 @@ export class SfuCoordinator {
       return false;
     }
     this.clearReturn();
+    this.clearRetry();
     this.stopSfuPieces(); // a return to P2P may still hold the old pair
     this.roomMode = "sfu";
     this.capped = false;
@@ -353,14 +362,34 @@ export class SfuCoordinator {
   /**
    * LiveKit refused us (or dropped us). The call goes on over P2P: the api is told,
    * the hub answers with TRANSPORT_MODE p2p/unavailable, which runs `returnToP2p`.
+   * A failed report is retried once after 2 s; if the hub has not moved the room
+   * 10 s after the first report, the call ends (fatal `sfu-unavailable`).
    */
   private onUnavailable(): void {
-    this.generation++;
+    const gen = ++this.generation;
     this.clearBreak();
     this.clearRetry();
     this.stopSfuPieces();
-    void this.deps.reportUnavailable(this.auth()).catch(() => {});
     this.rebuildIfMissingMedia();
+    const live = () => gen === this.generation && this.roomMode === "sfu";
+    void this.deps
+      .reportUnavailable(this.auth())
+      .catch(() => false)
+      .then((ok) => {
+        if (ok || !live()) return;
+        this.reportTimer = setTimeout(() => {
+          this.reportTimer = null;
+          if (live()) void this.deps.reportUnavailable(this.auth()).catch(() => false);
+        }, UNAVAILABLE_REPORT_RETRY_MS);
+      });
+    this.hubDeadline = setTimeout(() => {
+      this.hubDeadline = null;
+      if (!live()) return;
+      this.generation++;
+      this.outbox = [];
+      this.host.notice("sfu-unavailable", true);
+      this.host.leave();
+    }, UNAVAILABLE_HUB_DEADLINE_MS);
   }
 
   private rebuildIfMissingMedia(): void {
@@ -368,9 +397,14 @@ export class SfuCoordinator {
     if (this.host.remotePeers().some((p) => !live.has(p.id))) this.host.rebuildP2p();
   }
 
+  /** Clears the start retry and the unavailable report retry / hub deadline. */
   private clearRetry(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.reportTimer) clearTimeout(this.reportTimer);
+    if (this.hubDeadline) clearTimeout(this.hubDeadline);
     this.retryTimer = null;
+    this.reportTimer = null;
+    this.hubDeadline = null;
   }
 
   private onSfuStream(peerId: string, stream: MediaStream): void {
