@@ -9,250 +9,27 @@ import {
   sanitizeSafeText,
 } from "@/domain/securityGuard";
 
-export interface RoomParticipant {
-  id: string;
-  name: string;
-  role: "HOST" | "PARTICIPANT";
-  isLocal: boolean;
-  isSimulated?: boolean;
-  isMuted: boolean;
-  isCameraOff: boolean;
-  isScreenSharing: boolean;
-  isHandRaised: boolean;
-  isSpeaking: boolean;
-  /** Este participante está gravando a reunião (a gravação fica só no dispositivo dele). */
-  isRecording?: boolean;
-  avatarColor: string;
-  joinedAtIso: string;
-  stream?: MediaStream | null;
-}
-
-export interface RoomChatMessage {
-  id: string;
-  senderId: string;
-  senderName: string;
-  text: string;
-  timestamp: string;
-  isPinned?: boolean;
-}
-
-export interface SharedRoomFile {
-  id: string;
-  senderId: string;
-  senderName: string;
-  fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  timestamp: string;
-  blobUrl: string;
-}
-
-export interface RoomCaptionEntry {
-  id: string;
-  speakerName: string;
-  text: string;
-  timestamp: string;
-}
-
-export interface FloatingReaction {
-  id: string;
-  emoji: string;
-  senderName: string;
-  leftPercent: number;
-}
-
-export type WaitingParticipantMeta = Omit<RoomParticipant, "stream" | "isLocal">;
-
-export type RoomSignalPayload =
-  | {
-      type: "PEER_ANNOUNCE";
-      participant: Omit<RoomParticipant, "stream" | "isLocal">;
-      isReply?: boolean;
-    }
-  | {
-      type: "ROSTER_SYNC";
-      participants: Array<Omit<RoomParticipant, "stream" | "isLocal">>;
-      roomLocked?: boolean;
-      waitingRoomEnabled?: boolean;
-    }
-  | {
-      type: "PEER_STATE_UPDATE";
-      participantId: string;
-      patch: Partial<Omit<RoomParticipant, "stream" | "isLocal">>;
-    }
-  | {
-      type: "MEDIA_SYNC";
-      participantId: string;
-      hasAudio: boolean;
-      hasVideo: boolean;
-    }
-  | {
-      type: "ROOM_LOCK_STATE";
-      locked: boolean;
-    }
-  | {
-      type: "ROOM_LOCKED_REJECT";
-      reason: string;
-    }
-  | {
-      /** Estado do canal de sinalização com o servidor (emitido localmente, nunca pela rede). */
-      type: "SIGNALING_STATE";
-      state: "connected" | "reconnecting";
-    }
-  | {
-      type: "WAITING_ROOM_STATE";
-      enabled: boolean;
-    }
-  | {
-      type: "WAITING_ROOM_HOLD";
-      waitingRoomEnabled: boolean;
-    }
-  | {
-      type: "WAITING_ROOM_REJECTED";
-      reason: string;
-    }
-  | {
-      type: "WAITING_LIST_SYNC";
-      waitingList: WaitingParticipantMeta[];
-      waitingRoomEnabled: boolean;
-    }
-  | {
-      type: "HOST_ADMIT_PEER";
-      targetParticipantId: string;
-      admit: boolean;
-    }
-  | {
-      type: "HOST_MUTE_ALL";
-      requestedBy: string;
-    }
-  | {
-      type: "HOST_MUTE_PEER";
-      targetParticipantId: string;
-      requestedBy: string;
-    }
-  | { type: "PEER_LEAVE"; participantId: string }
-  | { type: "CHAT_MESSAGE"; message: RoomChatMessage }
-  | { type: "REACTION"; emoji: string; senderName: string }
-  | { type: "CAPTION"; entry: RoomCaptionEntry }
-  | {
-      type: "WEBRTC_SDP";
-      fromId: string;
-      toId: string;
-      description: RTCSessionDescriptionInit;
-    }
-  | {
-      type: "WEBRTC_ICE";
-      fromId: string;
-      toId: string;
-      candidate: RTCIceCandidateInit;
-    };
-
-const AVATAR_COLORS = [
-  "#059669",
-  "#b45309",
-  "#0f766e",
-  "#be123c",
-  "#0369a1",
-  "#334155",
-];
-
-const MAX_SHARED_FILE_BYTES = 25 * 1024 * 1024; // 25 MB limite seguro P2P
-const FILE_CHUNK_RAW_BYTES = 12 * 1024; // 12 KB binários (~16 KB base64 por pacote DataChannel)
-const FILE_CHUNK_MAX_B64_CHARS = Math.ceil(FILE_CHUNK_RAW_BYTES / 3) * 4; // teto por pacote
-const MAX_INCOMING_FILES_TOTAL = 6; // transferências simultâneas em recepção
-const MAX_INCOMING_FILES_PER_SENDER = 2;
-const INCOMING_FILE_STALE_MS = 120_000; // descarta montagens abandonadas
-
-function buildFallbackIceServers(): RTCIceServer[] {
-  return [
-    { urls: "stun:stun.cloudflare.com:3478" },
-    {
-      urls: [
-        "turn:openrelay.metered.ca:80",
-        "turn:openrelay.metered.ca:443",
-        "turn:openrelay.metered.ca:443?transport=tcp",
-      ],
-      username: "openrelayproject",
-      credential: "openrelayproject",
-    },
-  ];
-}
-
-let cachedDynamicIce: { servers: RTCIceServer[]; expiresAtMs: number } | null =
-  null;
-
-async function fetchDynamicIceServers(): Promise<RTCIceServer[]> {
-  if (cachedDynamicIce && Date.now() < cachedDynamicIce.expiresAtMs) {
-    return cachedDynamicIce.servers;
-  }
-  try {
-    const res = await fetch(getApiEndpoint("/api/rtc/ice"), {
-      method: "GET",
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        ok?: boolean;
-        iceServers?: RTCIceServer[];
-        ttlSeconds?: number;
-      };
-      if (
-        data.ok &&
-        Array.isArray(data.iceServers) &&
-        data.iceServers.length > 0
-      ) {
-        const ttlMs = Math.max(60, (data.ttlSeconds || 3600) - 300) * 1000;
-        cachedDynamicIce = {
-          servers: data.iceServers,
-          expiresAtMs: Date.now() + ttlMs,
-        };
-        return data.iceServers;
-      }
-    }
-  } catch {
-    // Fallback local
-  }
-  return buildFallbackIceServers();
-}
-
-export function pickAvatarColor(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function base64ToUint8(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-interface IncomingFileAssembly {
-  id: string;
-  senderId: string;
-  senderName: string;
-  fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  totalChunks: number;
-  receivedChunks: Map<number, Uint8Array>;
-  receivedBytes: number;
-  startedAtMs: number;
-  timestamp: string;
-}
+export * from "./rtc/roomTypes";
+import type {
+  RoomParticipant,
+  SharedRoomFile,
+  WaitingParticipantMeta,
+  RoomSignalPayload,
+} from "./rtc/roomTypes";
+import {
+  MAX_SHARED_FILE_BYTES,
+  FILE_CHUNK_RAW_BYTES,
+  FILE_CHUNK_MAX_B64_CHARS,
+  MAX_INCOMING_FILES_TOTAL,
+  MAX_INCOMING_FILES_PER_SENDER,
+  INCOMING_FILE_STALE_MS,
+  buildFallbackIceServers,
+  fetchDynamicIceServers,
+  uint8ToBase64,
+  base64ToUint8,
+  type IncomingFileAssembly,
+} from "./rtc/engineHelpers";
+export { pickAvatarColor } from "./rtc/engineHelpers";
 
 /**
  * Motor WebRTC P2P Nativo W3C (100% Próprio):
