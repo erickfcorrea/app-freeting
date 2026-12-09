@@ -121,7 +121,7 @@ export function MoreOptionsMenu({
                   className="w-full px-4 py-2.5 text-left hover:bg-white/10 flex items-center gap-2.5 text-white cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4 text-teal-400" />
-                  <span>Privacidade LGPD & Grade</span>
+                  <span>Segurança e grade</span>
                 </button>
                 <button
                   type="button"

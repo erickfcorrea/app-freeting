@@ -2,7 +2,7 @@
 
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { Zap, ShieldCheck, Trash2 } from "lucide-react";
-import { saveLgpdConsent, LGPD_ROPA_OPERATIONS } from "@/domain/lgpdCompliance";
+import { saveLgpdConsent } from "@/domain/lgpdCompliance";
 import type { FreetingWebRtcRoomEngine } from "@/services/webrtcRoomEngine";
 import type { DesktopGridDensity, StageLayoutMode } from "./MeetingRoomView";
 
@@ -31,7 +31,7 @@ export interface SecurityPanelProps {
   handleClearSessionTracesLgpd: () => void;
 }
 
-/** Gaveta "Segurança e LGPD": sala de espera, tranca, economia de dados, layout e privacidade. */
+/** Gaveta "Segurança": sala de espera, tranca, economia de dados, layout e privacidade. */
 export function SecurityPanel({
   isCreatorRole,
   isWaitingRoomEnabled,
@@ -170,13 +170,13 @@ export function SecurityPanel({
       <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 space-y-3">
         <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
           <ShieldCheck className="w-4 h-4" />
-          Conformidade LGPD (Lei nº 13.709/2018)
+          Privacidade
         </div>
 
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div>
             <div className="font-medium text-white">
-              Mascaramento Automático DLP
+              Ocultar dados pessoais
             </div>
             <div className="text-[11px] text-slate-400">
               Ocultar CPF, CNPJ, cartão, e-mail e telefone no chat, legendas e atas
@@ -191,8 +191,8 @@ export function SecurityPanel({
               saveLgpdConsent({ autoMaskPersonalData: checked });
               showToast(
                 checked
-                  ? "Mascaramento automático LGPD ativado"
-                  : "Mascaramento automático LGPD desativado"
+                  ? "Dados pessoais serão ocultados"
+                  : "Dados pessoais não serão mais ocultados"
               );
             }}
             className="w-5 h-5 accent-emerald-500 shrink-0"
@@ -202,7 +202,7 @@ export function SecurityPanel({
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div>
             <div className="font-medium text-white">
-              Escudo LGPD na Transmissão de Tela
+              Ocultar avisos ao apresentar
             </div>
             <div className="text-[11px] text-slate-400">
               Oculta avisos de chat enquanto você apresenta
@@ -225,10 +225,10 @@ export function SecurityPanel({
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div>
             <div className="font-medium text-white">
-              Ocultar Meu IP Real (Relay TURN · Art. 46)
+              Ocultar meu IP
             </div>
             <div className="text-[11px] text-slate-400">
-              Força roteamento via servidor TURN sem expor seu IP direto
+              Conecta por um servidor intermediário, sem expor seu IP
             </div>
           </div>
           <input
@@ -240,8 +240,8 @@ export function SecurityPanel({
               saveLgpdConsent({ ipRelayPrivacyMode: checked });
               showToast(
                 checked
-                  ? "Modo de anonimização de IP (Relay TURN) ativado"
-                  : "Conexão P2P híbrida padrão restaurada"
+                  ? "Seu IP ficará oculto"
+                  : "Conexão direta restaurada"
               );
             }}
             className="w-5 h-5 accent-emerald-500 shrink-0"
@@ -254,30 +254,8 @@ export function SecurityPanel({
           className="w-full h-9 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 ring-1 ring-rose-400/35 text-rose-300 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5" />
-          <span>Limpar dados efêmeros desta sessão (Art. 18)</span>
+          <span>Limpar chat e legendas desta sessão</span>
         </button>
-      </div>
-
-      <div className="p-3.5 rounded-xl bg-white/[0.04] ring-1 ring-white/10 space-y-2">
-        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-          Registro de Tratamento (Art. 37 LGPD)
-        </div>
-        {LGPD_ROPA_OPERATIONS.map((op) => (
-          <div
-            key={op.id}
-            className="bg-[#080A0F] rounded-lg p-2.5 space-y-0.5 ring-1 ring-white/[0.05]"
-          >
-            <div className="font-medium text-white">
-              {op.feature}
-            </div>
-            <div className="text-[10px] text-emerald-300">
-              {op.legalBasis}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {op.protectionMeasure}
-            </div>
-          </div>
-        ))}
       </div>
     </div>
   );

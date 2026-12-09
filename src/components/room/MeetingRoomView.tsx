@@ -1100,8 +1100,8 @@ export function MeetingRoomView({
     const lgpdNotice: RoomChatMessage = {
       id: `lgpd_rec_${Date.now()}`,
       senderId: "system",
-      senderName: "Aviso de Privacidade (LGPD)",
-      text: "A gravação desta reunião foi iniciada com transparência aos participantes (Art. 7º, I da LGPD).",
+      senderName: "FREETING",
+      text: "A gravação desta reunião foi iniciada.",
       timestamp: getCurrentTimeLabel(),
     };
     setChatMessages((prev) => [...prev, lgpdNotice]);
@@ -1397,7 +1397,7 @@ export function MeetingRoomView({
     });
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     triggerBlobDownload(blob, `registro-freeting-${roomCode}.md`);
-    showToast("Registro da reunião exportado com proteção LGPD");
+    showToast("Registro da reunião exportado");
   };
 
   const handleClearSessionTracesLgpd = () => {
@@ -1405,13 +1405,13 @@ export function MeetingRoomView({
       {
         id: `lgpd_clear_${Date.now()}`,
         senderId: "system",
-        senderName: "Central LGPD",
-        text: "Histórico local de chat e legendas limpo pelo titular (Art. 18, VI da LGPD).",
+        senderName: "FREETING",
+        text: "Chat e legendas desta sessão foram limpos.",
         timestamp: getCurrentTimeLabel(),
       },
     ]);
     setCaptions([]);
-    showToast("Dados efêmeros locais desta sessão foram eliminados (LGPD)");
+    showToast("Chat e legendas desta sessão foram limpos");
   };
 
   const handleEndCall = async () => {
@@ -2298,7 +2298,7 @@ export function MeetingRoomView({
                 <label className="mt-4 inline-flex items-center gap-2 bg-[#10141D] ring-1 ring-white/10 rounded-xl px-3.5 py-2 text-[11px] text-slate-300 cursor-pointer">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>
-                    Escudo LGPD: ocultar notificações do chat na minha tela
+                    Ocultar notificações do chat na minha tela
                   </span>
                   <input
                     type="checkbox"
@@ -2508,7 +2508,7 @@ export function MeetingRoomView({
                   {activeDrawer === "chat" && "Chat da reunião"}
                   {activeDrawer === "activities" && "Gravações & Transcrição"}
                   {activeDrawer === "security" &&
-                    "Segurança, Rede & LGPD"}
+                    "Segurança e rede"}
                 </h3>
                 <button
                   type="button"
@@ -2939,8 +2939,8 @@ export function MeetingRoomView({
             onClick={() =>
               setActiveDrawer((d) => (d === "security" ? null : "security"))
             }
-            title="Segurança, Desempenho e Privacidade LGPD"
-            aria-label="Controles de segurança e LGPD"
+            title="Segurança e configurações da sala"
+            aria-label="Segurança e configurações da sala"
             className={`h-10 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
               activeDrawer === "security"
                 ? "bg-emerald-500 text-slate-950 font-bold"
@@ -2948,7 +2948,7 @@ export function MeetingRoomView({
             }`}
           >
             <ShieldCheck className="w-4 h-4" />
-            <span className="hidden 2xl:inline">LGPD</span>
+            <span className="hidden 2xl:inline">Segurança</span>
           </button>
         </div>
       </footer>

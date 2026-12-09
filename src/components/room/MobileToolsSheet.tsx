@@ -206,7 +206,7 @@ export function MobileToolsSheet({
                 className="p-3 rounded-2xl bg-white/[0.05] ring-1 ring-white/10 text-white flex flex-col items-center gap-2 font-semibold cursor-pointer"
               >
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                <span>LGPD & Sala</span>
+                <span>Segurança e sala</span>
               </button>
             </div>
           </div>
