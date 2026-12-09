@@ -30,8 +30,14 @@ export const viewport: Viewport = {
   ],
 };
 
+// Preview de links (WhatsApp etc.): a imagem precisa vir do mesmo domínio que
+// serve o app. Na Vercel usamos o domínio de produção dela; o Render dorme no
+// plano grátis e o WhatsApp desiste antes de ele acordar.
 const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://app-freeting.onrender.com";
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : "https://app-freeting.onrender.com");
 const SITE_DESCRIPTION =
   "Videoconferências e gravações sem limite de tempo, WebRTC P2P direto e legendas ao vivo.";
 
