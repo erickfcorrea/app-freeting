@@ -43,7 +43,8 @@ const cspDirectives = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'none'",
+  // Só o portfólio do autor pode mostrar o app dentro de um iframe (vitrine).
+  "frame-ancestors 'self' https://erickdeveloper.vercel.app",
   "upgrade-insecure-requests",
 ].join("; ");
 
@@ -71,10 +72,6 @@ const nextConfig: NextConfig = {
           {
             key: "X-Content-Type-Options",
             value: "nosniff",
-          },
-          {
-            key: "X-Frame-Options",
-            value: "DENY",
           },
           {
             key: "X-DNS-Prefetch-Control",
