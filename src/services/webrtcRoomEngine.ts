@@ -861,7 +861,9 @@ export class FreetingWebRtcRoomEngine {
               part.byteOffset + part.byteLength
             ) as ArrayBuffer);
           }
-          const blob = new Blob(orderedParts, { type: assembly.mimeType });
+          // Sempre binário: um arquivo "text/html" vindo de outra pessoa, aberto numa aba,
+          // rodaria como página do próprio FREETING (XSS). Assim o navegador só baixa.
+          const blob = new Blob(orderedParts, { type: "application/octet-stream" });
           const blobUrl = URL.createObjectURL(blob);
           this.onFileReceivedCallback?.({
             id: assembly.id,

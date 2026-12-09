@@ -11,16 +11,17 @@ const configuredWsOrigin = configuredApiOrigin.startsWith("https://")
     ? `ws://${configuredApiOrigin.slice("http://".length)}`
     : "";
 
+const isDev = process.env.NODE_ENV !== "production";
+
+// Só os destinos que o app usa de fato: sem curingas amplos, um script injetado
+// não consegue mandar dados para um servidor qualquer.
 const connectSources = [
   "'self'",
-  "http://localhost:4000",
-  "ws://localhost:4000",
-  "http://127.0.0.1:4000",
-  "ws://127.0.0.1:4000",
+  ...(isDev
+    ? ["http://localhost:4000", "ws://localhost:4000", "http://127.0.0.1:4000", "ws://127.0.0.1:4000"]
+    : []),
   "https://api-freeting.onrender.com",
   "wss://api-freeting.onrender.com",
-  "https://*.onrender.com",
-  "wss://*.onrender.com",
   configuredApiOrigin,
   configuredWsOrigin,
   // Salas grandes: o navegador conecta direto ao LiveKit Cloud (sinalização + regiões).

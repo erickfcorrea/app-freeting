@@ -7,7 +7,6 @@ import {
   MicOff,
   RefreshCw,
   Settings,
-  ShieldCheck,
   Video,
   VideoOff,
 } from "lucide-react";
@@ -301,13 +300,6 @@ export function PreJoinLobby({
               Voltar
             </button>
           </div>
-
-          <p className="text-[11px] text-slate-400 leading-relaxed flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
-            <span>
-              Conexão P2P protegida com criptografia em trânsito (LGPD). Sem necessidade de cadastro ou conta.
-            </span>
-          </p>
         </form>
       </main>
       {deviceSelector}

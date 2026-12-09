@@ -8,7 +8,6 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  ShieldCheck,
   Link2,
   Plus,
   Clock,
@@ -51,12 +50,6 @@ import {
   triggerBlobDownload,
   getRecordingFileExtension,
 } from "@/services/recordingVault";
-import {
-  LgpdConsentRecord,
-  DEFAULT_LGPD_CONSENT,
-  loadLgpdConsent,
-  saveLgpdConsent,
-} from "@/domain/lgpdCompliance";
 import { validateAndSanitizeMeetingInput } from "@/domain/securityGuard";
 import {
   claimRoomHostToken,
@@ -141,7 +134,6 @@ export function FreetingHomeDashboard() {
   const [laterRoomCode, setLaterRoomCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
-  const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [previewRecordingUrl, setPreviewRecordingUrl] = useState<{
     url: string;
@@ -158,9 +150,6 @@ export function FreetingHomeDashboard() {
   // Meetings, Recordings & LGPD Consent
   const [meetings, setMeetings] = useState<ScheduledMeeting[]>([]);
   const [recordings, setRecordings] = useState<StoredRecordingMeta[]>([]);
-  const [lgpdConsent, setLgpdConsent] =
-    useState<LgpdConsentRecord>(DEFAULT_LGPD_CONSENT);
-  const [lgpdFeedback, setLgpdFeedback] = useState<string | null>(null);
 
   const announce = (msg: string) => {
     setA11yAnnouncement(msg);
@@ -277,7 +266,6 @@ export function FreetingHomeDashboard() {
   useEffect(() => {
     loadMeetings();
     refreshRecordings();
-    setLgpdConsent(loadLgpdConsent());
   }, [loadMeetings, refreshRecordings]);
 
   useEffect(() => {
@@ -285,54 +273,6 @@ export function FreetingHomeDashboard() {
       refreshRecordings();
     }
   }, [activeRoomCode, refreshRecordings]);
-
-  const handleExportLgpdDataPortability = () => {
-    const payload = {
-      platform: "FREETING",
-      legalBasis: "LGPD Art. 18, V - Portabilidade de Dados",
-      exportedAtIso: new Date().toISOString(),
-      consent: lgpdConsent,
-      scheduledMeetings: meetings,
-      recordingsMetadata: recordings,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json;charset=utf-8",
-    });
-    triggerBlobDownload(blob, "freeting-portabilidade-dados-lgpd.json");
-    setLgpdFeedback(
-      "Arquivo de portabilidade de dados (JSON) exportado com sucesso.",
-    );
-  };
-
-  const handleEraseAllPersonalDataLgpd = async () => {
-    for (const rec of recordings) {
-      await deleteRecordingFromVault(rec.sessionId);
-    }
-    const ownerHash = getLocalOwnerHash();
-    for (const mtg of meetings) {
-      try {
-        await fetch(
-          `${getApiEndpoint("/api/meetings")}?id=${encodeURIComponent(mtg.id)}`,
-          {
-            method: "DELETE",
-            headers: { "X-Owner-Hash": ownerHash },
-          },
-        );
-      } catch {
-        // ignore
-      }
-    }
-    try {
-      localStorage.removeItem(STORAGE_MEETINGS_KEY);
-    } catch {
-      // ignore
-    }
-    setMeetings([]);
-    setRecordings([]);
-    setLgpdFeedback(
-      "Todos os agendamentos e gravações foram permanentemente eliminados (Art. 18, VI da LGPD).",
-    );
-  };
 
   const persistMeetings = async (
     next: ScheduledMeeting[],
@@ -754,20 +694,6 @@ export function FreetingHomeDashboard() {
 
             <button
               type="button"
-              onClick={() => setShowSecurityModal(true)}
-              title="Segurança e Privacidade (LGPD)"
-              aria-label="Segurança e Privacidade (LGPD)"
-              className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer ${subtleBoxClass}`}
-            >
-              <ShieldCheck
-                className={`w-4 h-4 ${
-                  isHC ? "text-yellow-300" : "text-[var(--app-accent-text)]"
-                }`}
-              />
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowSettingsModal(true)}
               title="Configurações"
               aria-label="Configurações"
@@ -886,29 +812,6 @@ export function FreetingHomeDashboard() {
                   </div>
                 )}
               </form>
-
-              {/* Discrete Security Notice */}
-              <div
-                className={`rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 text-xs ${subtleBoxClass}`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ShieldCheck
-                    className={`w-4 h-4 shrink-0 ${
-                      isHC ? "text-yellow-300" : "text-[var(--app-accent-text)]"
-                    }`}
-                  />
-                  <span className={`leading-snug ${mutedClass}`}>
-                    Sem limite de tempo e sem cadastro obrigatório.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSecurityModal(true)}
-                  className="shrink-0 min-h-8 px-2 -mr-2 font-semibold underline underline-offset-2 cursor-pointer"
-                >
-                  LGPD
-                </button>
-              </div>
             </section>
 
             {/* RIGHT PANEL (lg:col-span-7): Calendar Strip & Today's Schedule */}
@@ -1508,151 +1411,6 @@ export function FreetingHomeDashboard() {
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {showSecurityModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center sm:p-4 z-50"
-        >
-          <DialogBehavior onClose={() => setShowSecurityModal(false)} />
-          <div
-            className={`rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 safe-bottom-sheet shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto animate-sheet-up ${cardClass}`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-[var(--app-accent-text)] shrink-0" />
-                <span>Segurança & Privacidade (LGPD)</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSecurityModal(false);
-                  setLgpdFeedback(null);
-                }}
-                aria-label="Fechar janela"
-                className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${subtleBoxClass}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className={`text-xs leading-relaxed ${mutedClass}`}>
-              Em conformidade com a <strong>Lei nº 13.709/2018 (LGPD)</strong>,
-              você participa de reuniões sem cadastro obrigatório e sem coleta
-              de CPF, telefone ou e-mail.
-            </p>
-
-            <div
-              className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}
-            >
-              <label className="flex items-start justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="font-semibold">
-                    Proteção Automática de Dados Pessoais (Art. 5º e Art. 46)
-                  </div>
-                  <div className={mutedClass}>
-                    Mascarar automaticamente CPFs, e-mails e telefones digitados
-                    no chat ou nas transcrições.
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={lgpdConsent.autoMaskPersonalData}
-                  onChange={(e) => {
-                    const updated = saveLgpdConsent({
-                      autoMaskPersonalData: e.target.checked,
-                    });
-                    setLgpdConsent(updated);
-                  }}
-                  className="mt-1 w-5 h-5 accent-[#0D9488] shrink-0"
-                />
-              </label>
-            </div>
-
-            <div
-              className={`p-3.5 rounded-2xl space-y-2.5 text-xs ${subtleBoxClass}`}
-            >
-              <div className="font-semibold">
-                Direitos do Titular dos Dados (Art. 18 da LGPD)
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <button
-                  type="button"
-                  onClick={handleExportLgpdDataPortability}
-                  className={`h-10 px-3.5 rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${cardClass}`}
-                >
-                  <Download className="w-3.5 h-3.5 text-[var(--app-accent-text)]" />
-                  Exportar Meus Dados
-                </button>
-                <button
-                  type="button"
-                  onClick={handleEraseAllPersonalDataLgpd}
-                  className="h-10 px-3.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Eliminar Todos os Dados
-                </button>
-              </div>
-              {lgpdFeedback && (
-                <div className="text-[11px] font-semibold text-[var(--app-accent-text)] pt-1">
-                  ✓ {lgpdFeedback}
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  const updated = saveLgpdConsent({
-                    acceptedPrivacyNotice: true,
-                  });
-                  setLgpdConsent(updated);
-                  setShowSecurityModal(false);
-                  setLgpdFeedback(null);
-                }}
-                className={`w-full sm:w-auto h-11 px-6 rounded-xl text-sm cursor-pointer ${primaryActionClass}`}
-              >
-                Concluído
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {!lgpdConsent.acceptedPrivacyNotice && (
-        <div
-          role="region"
-          aria-label="Aviso de Privacidade e LGPD"
-          className={`fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-2xl w-[92%] rounded-2xl px-4 sm:px-5 py-3.5 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${cardClass}`}
-        >
-          <div className="leading-relaxed">
-            <strong>Privacidade & LGPD:</strong> O FREETING não coleta cadastro
-            pessoal e mantém suas gravações exclusivamente no seu dispositivo.
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowSecurityModal(true)}
-              className={`flex-1 sm:flex-none h-9 px-3.5 rounded-xl font-semibold cursor-pointer ${subtleBoxClass}`}
-            >
-              Direitos LGPD
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const updated = saveLgpdConsent({
-                  acceptedPrivacyNotice: true,
-                });
-                setLgpdConsent(updated);
-              }}
-              className={`flex-1 sm:flex-none h-9 px-4 rounded-xl cursor-pointer ${primaryActionClass}`}
-            >
-              Concordar
-            </button>
-          </div>
         </div>
       )}
 
