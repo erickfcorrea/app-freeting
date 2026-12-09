@@ -55,6 +55,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: "website",
+    url: "/",
     siteName: "FREETING",
     locale: "pt_BR",
     title: "FREETING — videoconferências sem conta e sem limite de tempo",
