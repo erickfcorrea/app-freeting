@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Como uma reunião do Freeting se conecta</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>*{box-sizing:border-box;margin:0}body{background:#0d1512;color:#f5f7f6}.diagram-container{width:100%;overflow-x:auto}svg{width:100%;min-width:960px;display:block}@media print{.diagram-container{overflow-x:visible}svg{min-width:0}}</style>
+</head>
+<body>
+<div class="diagram-container">
+<svg viewBox="0 0 960 576" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="freeting-arquitetura-title freeting-arquitetura-desc">
+<title id="freeting-arquitetura-title">Como uma reunião do Freeting se conecta</title>
+<desc id="freeting-arquitetura-desc">Até 4 pessoas os navegadores trocam mídia direto; a partir da quinta, a mídia passa cifrada pelo LiveKit; a api-freeting só coordena e guarda agendamentos.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#a3b5ae"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#d4af37"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#a3b5ae"/></marker></defs>
+<rect width="100%" height="100%" fill="#0d1512"/>
+<path d="M 264,86 H 696" fill="none" stroke="#d4af37" stroke-width="2" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+<path d="M 188,124 V 210 Q 188,218 196,218 H 364" fill="none" stroke="#a3b5ae" stroke-width="1.4" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M 772,124 V 210 Q 772,218 764,218 H 596" fill="none" stroke="#a3b5ae" stroke-width="1.4" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M 104,124 V 386 Q 104,394 112,394 H 364" fill="none" stroke="#a3b5ae" stroke-width="1.4" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M 856,124 V 386 Q 856,394 848,394 H 596" fill="none" stroke="#a3b5ae" stroke-width="1.4" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M 480,436 V 484" fill="none" stroke="#a3b5ae" stroke-width="1.4" marker-end="url(#arrow)"/>
+<rect x="423" y="62" width="114" height="16" rx="2" fill="#0d1512"/><text x="480" y="74" fill="#d4af37" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">ATÉ 4, DIRETO</text>
+<rect x="234.5" y="194" width="83" height="16" rx="2" fill="#0d1512"/><text x="276" y="206" fill="#a3b5ae" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">5 OU MAIS</text>
+<rect x="642.5" y="194" width="83" height="16" rx="2" fill="#0d1512"/><text x="684" y="206" fill="#a3b5ae" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">5 OU MAIS</text>
+<rect x="185" y="370" width="98" height="16" rx="2" fill="#0d1512"/><text x="234" y="382" fill="#a3b5ae" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">SINALIZAÇÃO</text>
+<rect x="677" y="370" width="98" height="16" rx="2" fill="#0d1512"/><text x="726" y="382" fill="#a3b5ae" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">SINALIZAÇÃO</text>
+<rect x="488" y="452" width="106" height="16" rx="2" fill="#0d1512"/><text x="541" y="464" fill="#a3b5ae" font-size="11.5" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle" letter-spacing="0.03em">AGENDAMENTOS</text>
+<rect x="40" y="48" width="224" height="76" rx="6" fill="#0d1512"/><rect x="40" y="48" width="224" height="76" rx="6" fill="rgba(245,247,246,0.06)" stroke="rgba(245,247,246,0.45)" stroke-width="1"/><text x="152" y="82" fill="#f5f7f6" font-size="16" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">Navegador de uma pessoa</text><text x="152" y="102" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">app-freeting</text>
+<rect x="696" y="48" width="224" height="76" rx="6" fill="#0d1512"/><rect x="696" y="48" width="224" height="76" rx="6" fill="rgba(245,247,246,0.06)" stroke="rgba(245,247,246,0.45)" stroke-width="1"/><text x="808" y="82" fill="#f5f7f6" font-size="16" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">Navegador de outra</text><text x="808" y="102" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">app-freeting</text>
+<rect x="364" y="176" width="232" height="84" rx="6" fill="#0d1512"/><rect x="364" y="176" width="232" height="84" rx="6" fill="rgba(245,247,246,0.06)" stroke="rgba(245,247,246,0.45)" stroke-width="1"/><text x="480" y="214" fill="#f5f7f6" font-size="16" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">LiveKit Cloud</text><text x="480" y="234" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">repassa a mídia já cifrada</text>
+<rect x="364" y="352" width="232" height="84" rx="6" fill="#0d1512"/><rect x="364" y="352" width="232" height="84" rx="6" fill="rgba(212,175,55,0.16)" stroke="#d4af37" stroke-width="1.6"/><text x="480" y="381" fill="#f5f7f6" font-size="16" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">api-freeting</text><text x="480" y="401" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">salas em memória, tokens</text><text x="480" y="419" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">e troca de chaves</text>
+<rect x="364" y="484" width="232" height="60" rx="6" fill="#0d1512"/><rect x="364" y="484" width="232" height="60" rx="6" fill="rgba(245,247,246,0.06)" stroke="rgba(245,247,246,0.45)" stroke-width="1"/><text x="480" y="510" fill="#f5f7f6" font-size="16" font-weight="600" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">SQLite</text><text x="480" y="530" fill="#a3b5ae" font-size="12.5" font-family="'Plus Jakarta Sans', sans-serif" text-anchor="middle">modo WAL</text>
+</svg>
+</div>
+</body>
+</html>
