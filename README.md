@@ -1,22 +1,42 @@
-<div align="center">
-  <img src="public/freeting-logo.svg" alt="FREETING" width="480" />
+<p align="center">
+  <a href="https://freeting.vercel.app"><img src=".github/readme/banner.webp" alt="Freeting: videochamada no navegador, sem conta e sem limite de tempo" width="100%" /></a>
+</p>
 
-  <br />
+<p align="center">
+  <a href="https://freeting.vercel.app"><img src="https://img.shields.io/badge/Abrir%20o%20Freeting-0F766E?style=for-the-badge" alt="Abrir o Freeting" /></a>
+</p>
 
-[![MIT License](https://img.shields.io/badge/License-MIT-D4AF37?style=flat-square)](LICENSE)
-[![Hosted on Vercel](https://img.shields.io/badge/Hosted%20on-Vercel-000000?style=flat-square&logo=vercel)](https://freeting.vercel.app)
-[![LGPD](https://img.shields.io/badge/LGPD-Lei%2013.709%2F2018-0B57D0?style=flat-square)](SECURITY.md)
-[![Contributing](https://img.shields.io/badge/PRs-Welcome-10B981?style=flat-square)](CONTRIBUTING.md)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-D4AF37?style=flat-square" alt="Licença MIT" /></a>
+  <img src="https://img.shields.io/badge/Next.js-15-0d1512?style=flat-square&logo=nextdotjs" alt="Next.js 15" />
+  <img src="https://img.shields.io/badge/React-19-0d1512?style=flat-square&logo=react" alt="React 19" />
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/LGPD-Lei%2013.709%2F2018-0F766E?style=flat-square" alt="LGPD" /></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-bem--vindos-0F766E?style=flat-square" alt="Pull requests são bem-vindos" /></a>
+</p>
 
-</div>
+# Freeting
 
-# FREETING — videoconferências sem conta e sem limite de tempo
+Videoconferência que roda no navegador, no computador e no celular. Você cria a sala, manda o link e a pessoa entra. É gratuito, sem cadastro e sem limite de tempo, e a gravação fica salva no aparelho de quem grava.
 
-O **FREETING** é uma plataforma de videoconferência que roda no navegador, no computador e no celular (PWA). As reuniões são gratuitas, sem cadastro e sem limite de tempo, e a gravação fica salva no dispositivo de quem grava.
+## Como é
 
-🔗 **Site:** [https://freeting.vercel.app](https://freeting.vercel.app)
+| Criar ou agendar uma reunião | Conferir câmera e microfone antes de entrar |
+| :---: | :---: |
+| <img src=".github/readme/inicio.webp" alt="Tela inicial, com os botões para criar uma reunião e o calendário" /> | <img src=".github/readme/entrada.webp" alt="Tela de entrada, com o nome da pessoa e os botões de câmera e microfone" /> |
 
----
+<p align="center">
+  <img src=".github/readme/inicio-celular.webp" alt="Tela inicial no celular" width="32%" />
+  &nbsp;&nbsp;
+  <img src=".github/readme/sala-celular.webp" alt="Reunião com quatro pessoas no celular" width="32%" />
+</p>
+
+<p align="center"><sub>Telas reais do app. Os nomes e as mensagens são de exemplo.</sub></p>
+
+## Como a sala se conecta
+
+<p align="center"><img src=".github/readme/arquitetura.webp" alt="Até 4 pessoas os navegadores se conectam direto. A partir da quinta, a mídia passa cifrada pelo LiveKit Cloud. A api-freeting só faz a sinalização." width="100%" /></p>
+
+Até 4 pessoas, os navegadores se ligam direto. Quando entra a 5ª, a sala passa sozinha para o LiveKit e, quando volta a ter 3, retorna à conexão direta.
 
 ## Funcionalidades
 
@@ -33,8 +53,6 @@ O **FREETING** é uma plataforma de videoconferência que roda no navegador, no 
 - **Mobile-first e PWA instalável**, com preview do link no WhatsApp e outras redes (Open Graph).
 - **Acessibilidade (WCAG 2.2)**: modo claro, escuro e alto contraste, escala de fonte, leitores de tela, foco preso nos diálogos e atalhos de teclado.
 
----
-
 ## Atalhos de teclado na sala
 
 | Atalho    | Ação                                  |
@@ -46,8 +64,6 @@ O **FREETING** é uma plataforma de videoconferência que roda no navegador, no 
 | `Alt + C` | Ligar / desligar as legendas ao vivo  |
 | `Alt + H` | Levantar / abaixar a mão              |
 | `?`       | Abrir o guia de atalhos               |
-
----
 
 ## Segurança
 
@@ -67,23 +83,21 @@ Resumo do que protege a plataforma. Os detalhes estão em [SECURITY.md](SECURITY
 - **Ocultação automática** de CPF, CNPJ, cartão, e-mail e telefone no chat, nas legendas e nas atas (opção na sala).
 - **Sem rastreamento:** nenhum analytics, cookie de terceiros nem anúncio. O limite de requisições usa um hash não reversível, e o IP não é armazenado.
 
----
+## Tecnologias
 
-## Arquitetura
-
-- **Frontend (`freeting`):** Next.js 15 / React 19, WebRTC nativo, `livekit-client` (carregado só em salas grandes) e gravação local.
-- **Backend ([`api-freeting`](https://github.com/erickfcorrea/api-freeting)):** Node.js 22, sinalização WebRTC própria (`/ws` + fallback HTTP), agendamentos em SQLite e emissão dos tokens do LiveKit.
+- **Front-end (este repositório):** Next.js 15 / React 19, WebRTC nativo, `livekit-client` (carregado só em salas grandes) e gravação local.
+- **Back-end (`api-freeting`, repositório privado):** Node.js 22, sinalização WebRTC própria (`/ws` + fallback HTTP), agendamentos em SQLite e emissão dos tokens do LiveKit.
 
 ## Como executar localmente
 
-1. Suba o backend `api-freeting` na porta `4000` (veja o repositório dele).
+1. Suba o back-end `api-freeting` na porta `4000`. Ele fica em um repositório privado; sem ele, a página abre, mas as salas não conectam.
 2. Opcional: crie `.env.local` (o padrão em desenvolvimento já é `http://localhost:4000`):
 
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:4000
 ```
 
-3. Suba o frontend:
+3. Suba o front-end (Node 22 ou mais novo):
 
 ```bash
 npm install
@@ -99,8 +113,6 @@ A cada push, a CI do GitHub roda lint, typecheck, testes e build:
 ```bash
 npm run lint && npm run typecheck && npm test && npm run build
 ```
-
----
 
 ## Licença
 
