@@ -1,0 +1,16 @@
+# Fica aqui, e não no api-freeting, porque o Actions é grátis e sem limite em repositório público.
+name: Render Keep-Alive (Business Hours BRT)
+
+on:
+  schedule:
+    # Segunda a Sexta, a cada 14 minutos entre 08:00 e 20:00 (Horário de Brasília = 11:00–23:00 UTC)
+    - cron: "*/14 11-23 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  warmup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping api-freeting healthcheck
+        run: |
+          curl -fsS --max-time 45 https://api-freeting.onrender.com/api/health
